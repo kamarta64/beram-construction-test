@@ -66,7 +66,7 @@ def seed(factory):
         c.execute('INSERT INTO stock_inventaire_lignes(inventaire_id,article_stock_id,quantite_theorique,quantite_comptee) VALUES(?,?,10,9)',(inv,stock[0]));ids['inv']=inv
     return ids
 
-def run_business(ns, config, storage=None, progress=None):
+def run_business(ns, config, storage=None, progress=None, only=None):
     factory=qa_factory(config);results=[];keys=[];token=uuid.uuid4().hex;today=date.today().isoformat()
     def run(label,fn):
         try:fn();results.append((label,'OK',''))
@@ -213,7 +213,7 @@ def run_business(ns, config, storage=None, progress=None):
         # Navigation smoke runs in a distinct Streamlit session over the separate QA schema.
         def nav():
             import json,subprocess,sys
-            payload=json.dumps({'postgres':{**config,'schema':QA_SCHEMA},'storage':storage,'project_id':p})
+            payload=json.dumps({'postgres':{**config,'schema':QA_SCHEMA},'storage':storage,'project_id':p,'only':only})
             try:cp=subprocess.run([sys.executable,str(Path(ns['BASE_DIR'])/'qa_ui.py')],input=payload,text=True,capture_output=True,timeout=420)
             except subprocess.TimeoutExpired as e:
                 partial=e.stdout.decode('utf-8','replace') if isinstance(e.stdout,bytes) else (e.stdout or '')
@@ -230,3 +230,29 @@ def run_business(ns, config, storage=None, progress=None):
             try:store.remove(k)
             except Exception:pass
         clean_qa(factory)
+
+def run_accounting_ui(ns,config,storage=None,progress=None):
+    """Fast, isolated regression for the mixed paid/unpaid dates and optional PDF."""
+    import json,subprocess,sys
+    factory=qa_factory(config);results=[];today=date.today().isoformat()
+    clean_qa(factory);store=FileStore(Path(ns['BASE_DIR']),factory,True,storage)
+    k=f'pieces_jointes/qa/{uuid.uuid4().hex}_facture.pdf'
+    try:
+        store.put(k,make_pdf(),'application/pdf')
+        with factory() as c:
+            p=c.execute('INSERT INTO projets(nom,client,commune,surface,taux_imprevus,date_creation) VALUES(?,?,?,?,?,?)',('QA V16 Comptabilité','Client fictif','Test',100,5,today)).lastrowid
+            c.execute('INSERT INTO lignes(projet_id,corps_metier,zone,libelle,quantite,prix_unitaire,coefficient) VALUES(?,?,?,?,1,100,1)',(p,'Terrassement','Pièce test','Budget fictif'))
+            c.execute("INSERT INTO depenses_reelles(projet_id,date_piece,date_echeance,corps_metier,libelle,montant_ht,montant_tva,montant_ttc,statut,date_reglement,chemin_justificatif,nom_justificatif) VALUES(?,?,?,?,?,10,2,12,'Payé',?,?,?)",(p,today,today,'Terrassement','Facture réglée',today,k,'facture.pdf'))
+            c.execute("INSERT INTO depenses_reelles(projet_id,date_piece,date_echeance,corps_metier,libelle,montant_ht,montant_tva,montant_ttc,statut,date_reglement) VALUES(?,?,?,?,?,10,2,12,'À payer',NULL)",(p,today,today,'Terrassement','Facture non réglée'))
+        results.append(('Données QA : deux factures, date et justificatif facultatifs','OK',''))
+        if progress:progress(list(results))
+        payload=json.dumps({'postgres':{**config,'schema':QA_SCHEMA},'storage':storage,'project_id':p,'only':['Comptabilité']})
+        cp=subprocess.run([sys.executable,str(Path(ns['BASE_DIR'])/'qa_ui.py')],input=payload,text=True,capture_output=True,timeout=180)
+        line=next((x for x in reversed(cp.stdout.splitlines()) if x.startswith('BERAM_QA_JSON:')),None)
+        if not line:raise RuntimeError('La recette Comptabilité n’a pas donné de résultat exploitable.')
+        results.extend(json.loads(line.removeprefix('BERAM_QA_JSON:')))
+        if progress:progress(list(results))
+        return results
+    finally:
+        try:store.remove(k)
+        finally:clean_qa(factory)

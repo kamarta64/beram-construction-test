@@ -104,6 +104,11 @@ def norm(x):
     return str(x).strip()
 
 
+def optional_date(v, default=None):
+    if not norm(v):return default or date.today()
+    return date.fromisoformat(norm(v)[:10])
+
+
 def money(v):
     value = float(v or 0)
     return f"{value:,.2f} €".replace(",", " ").replace(".", ",")
@@ -1147,7 +1152,7 @@ elif page == "Projets":
                 commune = c3.text_input("Commune", value=row["commune"] or "")
                 surface = c1.number_input("Surface habitable (m²)", min_value=0.0, value=float(row["surface"] or 0), step=1.0)
                 taux = c2.number_input("Imprévus (%)", min_value=0.0, max_value=100.0, value=float(row["taux_imprevus"] or 0), step=0.5)
-                commentaire = st.text_area("Commentaire", value=row["commentaire"] or "")
+                commentaire = st.text_area("Commentaire", value=norm(row["commentaire"]))
                 if st.form_submit_button("Enregistrer les modifications", type="primary"):
                     if not nom.strip():
                         st.error("Le nom du projet est obligatoire.")
@@ -2082,15 +2087,15 @@ elif page == "Chiffrage":
                 row = trade_lines[trade_lines["id"] == lid].iloc[0]
                 with st.form(f"line_edit_{pid}_{lid}"):
                     c1, c2, c3, c4 = st.columns(4)
-                    zone = c1.text_input("Pièce / zone", value=row["zone"] or "")
-                    libelle = c2.text_input("Libellé", value=row["libelle"] or "")
-                    fournisseur = c3.text_input("Fournisseur", value=row["fournisseur"] or "")
-                    reference = c4.text_input("Référence", value=row["reference"] or "")
+                    zone = c1.text_input("Pièce / zone", value=norm(row["zone"]))
+                    libelle = c2.text_input("Libellé", value=norm(row["libelle"]))
+                    fournisseur = c3.text_input("Fournisseur", value=norm(row["fournisseur"]))
+                    reference = c4.text_input("Référence", value=norm(row["reference"]))
                     qte = c1.number_input("Quantité", min_value=0.0, value=float(row["quantite"] or 0), step=0.1)
                     unite = c2.text_input("Unité", value=row["unite"] or "")
                     pu = c3.number_input("Prix unitaire HT", min_value=0.0, value=float(row["prix_unitaire"] or 0), step=0.01)
                     coeff = c4.number_input("Coefficient", min_value=0.0, value=float(row["coefficient"] or 0), step=0.05)
-                    commentaire = st.text_input("Commentaire", value=row["commentaire"] or "")
+                    commentaire = st.text_input("Commentaire", value=norm(row["commentaire"]))
                     if st.form_submit_button("Enregistrer les modifications", type="primary"):
                         if not zone.strip() or not libelle.strip():
                             st.error("La pièce et le libellé sont obligatoires.")
@@ -2848,24 +2853,24 @@ elif page == "Comptabilité":
                 row = expenses[expenses.id == eid].iloc[0]
                 with st.form(f"expense_edit_{pid}_{eid}"):
                     c1, c2, c3 = st.columns(3)
-                    date_piece_v = c1.date_input("Date de la pièce", value=date.fromisoformat(row["date_piece"]))
-                    due_value = date.fromisoformat(row["date_echeance"]) if row["date_echeance"] else date.today()
+                    date_piece_v = c1.date_input("Date de la pièce", value=optional_date(row["date_piece"]))
+                    due_value = optional_date(row["date_echeance"])
                     date_due = c2.date_input("Date d’échéance", value=due_value)
                     corps = c3.selectbox("Corps de métier", corps_names, index=corps_names.index(row["corps_metier"]) if row["corps_metier"] in corps_names else 0)
-                    zone = c1.text_input("Pièce / zone", value=row["zone"] or "")
-                    fournisseur = c2.text_input("Fournisseur", value=row["fournisseur"] or "")
-                    reference = c3.text_input("Référence", value=row["reference"] or "")
-                    libelle = c1.text_input("Libellé", value=row["libelle"] or "")
+                    zone = c1.text_input("Pièce / zone", value=norm(row["zone"]))
+                    fournisseur = c2.text_input("Fournisseur", value=norm(row["fournisseur"]))
+                    reference = c3.text_input("Référence", value=norm(row["reference"]))
+                    libelle = c1.text_input("Libellé", value=norm(row["libelle"]))
                     montant_ht = c2.number_input("Montant HT", min_value=0.0, value=float(row["montant_ht"] or 0), step=10.0)
                     taux_options = [0.0, 5.5, 10.0, 20.0]
                     current_tva = float(row["taux_tva"] or 0)
                     taux_tva = c3.selectbox("TVA (%)", taux_options, index=taux_options.index(current_tva) if current_tva in taux_options else 0)
                     status_options = ["À payer", "Partiellement payé", "Payé"]
                     statut = c1.selectbox("Statut", status_options, index=status_options.index(row["statut"]) if row["statut"] in status_options else 0)
-                    mode_reglement = c2.text_input("Mode de règlement", value=row["mode_reglement"] or "")
-                    payment_value = date.fromisoformat(row["date_reglement"]) if row["date_reglement"] else date.today()
+                    mode_reglement = c2.text_input("Mode de règlement", value=norm(row["mode_reglement"]))
+                    payment_value = optional_date(row["date_reglement"])
                     date_payment = c3.date_input("Date de règlement", value=payment_value)
-                    commentaire = st.text_area("Commentaire", value=row["commentaire"] or "")
+                    commentaire = st.text_area("Commentaire", value=norm(row["commentaire"]))
                     if st.form_submit_button("Enregistrer les modifications", type="primary"):
                         tva = montant_ht * float(taux_tva) / 100
                         ttc = montant_ht + tva
@@ -2873,12 +2878,12 @@ elif page == "Comptabilité":
                             (date_piece_v.isoformat(),date_due.isoformat(),corps,zone.strip(),fournisseur.strip(),reference.strip(),libelle.strip(),montant_ht,taux_tva,tva,ttc,statut,date_payment.isoformat() if statut=="Payé" else None,mode_reglement.strip(),commentaire.strip(),eid))
                         st.success("Dépense modifiée.")
                         st.rerun()
-                if row["chemin_justificatif"]:
+                if norm(row["chemin_justificatif"]):
                     st.markdown("**Justificatif associé**")
-                    attachment_download_and_preview(row["chemin_justificatif"], row["nom_justificatif"] or "justificatif", f"accounting_{eid}")
+                    attachment_download_and_preview(norm(row["chemin_justificatif"]), norm(row["nom_justificatif"]) or "justificatif", f"accounting_{eid}")
                 confirm = st.checkbox("Confirmer la suppression", key=f"expense_delete_confirm_{eid}")
                 if st.button("Supprimer cette dépense", disabled=not confirm):
-                    delete_stored_file(row["chemin_justificatif"])
+                    delete_stored_file(norm(row["chemin_justificatif"]))
                     exec_sql("DELETE FROM depenses_reelles WHERE id=?", (eid,))
                     st.success("Dépense supprimée.")
                     st.rerun()
@@ -3035,14 +3040,17 @@ elif page == "Tests V16":
     st.header("Recette V16 — environnement de test")
     st.info("La recette utilise exclusivement beram_v16_qa et des pièces fictives. Les données de beram_v16_test ne sont pas modifiées. L’envoi SMTP réel n’est pas déclenché.")
     if not CLOUD: st.warning("Connectez Supabase pour lancer la recette PostgreSQL.")
-    elif st.button("Lancer la recette complète", key="run_v16_qa",type="primary"):
+    else:
+        full_qa=st.button("Lancer la recette complète", key="run_v16_qa",type="primary")
+        accounting_qa=st.button("Vérifier la correction Comptabilité", key="run_v16_accounting")
+    if CLOUD and (full_qa or accounting_qa):
         import qa_v16
         live_progress=st.empty()
         def update_qa(results):
             st.session_state["v16_qa_results"]=results
             live_progress.info(f"{len(results)} contrôles enregistrés — dernier : {results[-1][0]} ({results[-1][1]})")
         with st.spinner("Tests métier et interfaces en cours — plusieurs minutes possibles…"):
-            try: st.session_state["v16_qa_results"]=qa_v16.run_business(globals(),PG_CONFIG,section_secrets('storage'),update_qa)
+            try: st.session_state["v16_qa_results"]=(qa_v16.run_accounting_ui if accounting_qa else qa_v16.run_business)(globals(),PG_CONFIG,section_secrets('storage'),update_qa)
             except Exception as exc: st.error("Recette interrompue : "+str(exc)[:250])
     if st.session_state.get("v16_qa_results"):
         data=pd.DataFrame(st.session_state["v16_qa_results"],columns=["Contrôle","Résultat","Observation"])
