@@ -6,6 +6,8 @@ import math
 import re
 import sqlite3
 import threading
+import logging
+from functools import lru_cache
 
 _POOLS={}
 _POOL_LOCK=threading.Lock()
@@ -134,6 +136,37 @@ class PGConnection:
             else:self.commit()
         finally:self.close()
 
+# Supabase uses a private CA for PostgreSQL, including the shared session pooler.
+# Official CA URL published in the Supabase documentation. HTTPS is itself
+# verified using the public CA bundle; PostgreSQL retains verify-full.
+_SUPABASE_CA_URL = "https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt"
+@lru_cache(maxsize=1)
+def supabase_rootcert():
+    import atexit
+    import ssl
+    import tempfile
+    from urllib.request import urlopen
+    import certifi
+    try:
+        with urlopen(_SUPABASE_CA_URL, timeout=15, context=ssl.create_default_context(cafile=certifi.where())) as response:
+            if response.geturl() != _SUPABASE_CA_URL:
+                raise ValueError("Redirection inattendue")
+            ca = response.read(65537)
+        if len(ca) > 65536 or not ca.lstrip().startswith(b"-----BEGIN CERTIFICATE-----"):
+            raise ValueError("Certificat PEM invalide")
+        root = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        root.load_verify_locations(cadata=ca.decode("ascii"))
+        with tempfile.NamedTemporaryFile(prefix="beram-supabase-ca-", suffix=".crt", delete=False) as file:
+            file.write(ca)
+            path = file.name
+        atexit.register(lambda: Path(path).unlink(missing_ok=True))
+        return path
+    except Exception as exc:
+        # Never log connection credentials.
+        logging.getLogger(__name__).error("Certificat officiel Supabase indisponible : %s", type(exc).__name__)
+        raise RuntimeError("Impossible de charger le certificat officiel Supabase.") from exc
+
+
 def pg_connect(config):
     from psycopg_pool import ConnectionPool
     # Fixed private schema, and an explicitly restricted server role. No implicit SQLite fallback.
@@ -144,8 +177,9 @@ def pg_connect(config):
     if user.split('.')[0]!=expected:raise ValueError('Compte serveur dédié requis.')
     if schema=='beram_v16_reprise' and config.get('sslmode')!='verify-full':raise ValueError('TLS verify-full requis en production.')
     kwargs=dict(host=config['host'],port=int(config.get('port',5432)),dbname='postgres',user=user,password=config['password'],sslmode=config.get('sslmode','require'),connect_timeout=10)
-    if config.get('sslrootcert'):kwargs['sslrootcert']=config['sslrootcert']
-    elif schema=='beram_v16_reprise':kwargs['sslrootcert']='system'
+    if config.get('sslrootcert') and config['sslrootcert'] != 'system':kwargs['sslrootcert']=config['sslrootcert']
+    elif schema=='beram_v16_reprise':kwargs['sslrootcert']=supabase_rootcert()
+    elif config.get('sslrootcert'):kwargs['sslrootcert']=config['sslrootcert']
     def configure(raw):
         raw.execute("SET search_path TO "+schema+", pg_catalog")
         raw.execute("SET statement_timeout TO 30000")
