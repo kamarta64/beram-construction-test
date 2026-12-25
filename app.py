@@ -4,6 +4,7 @@ import interface_catalogue_v15 as catui
 import filtres_catalogue as filters
 import interface_articles_v14 as artui
 import interface_v12 as ui
+import navigation_tables as nav
 import catalogue_v11 as cv11
 import io
 import base64
@@ -992,7 +993,7 @@ def stock_article_panel(aid, key):
     totals = stock.groupby("unite", dropna=False).stock_actuel.sum()
     st.caption("Stock total : " + (" · ".join(f"{qty:g} {norm(unit)}" for unit, qty in totals.items()) if not totals.empty else f"0 {norm(a.unite)}"))
     if not stock.empty:
-        st.dataframe(stock[['article_id','emplacement','stock_actuel','unite','stock_minimal','prix_unitaire']],hide_index=True,use_container_width=True)
+        nav.selectable(stock[["article_id","emplacement","stock_actuel","unite","stock_minimal","prix_unitaire"]],key=f"related_stock_{key}",ids=stock.id.tolist(),on_pick=lambda item: nav.open_stock_item(item,"MATERIAU"))
     with st.expander('Ajouter au stock / mouvement rapide'):
         offer=get_best_offer(aid)
         default_price=float(offer.prix_unitaire or 0) if offer is not None else 0.0
@@ -1089,9 +1090,9 @@ if page == "Tableau de bord":
             if not monthly.empty: st.line_chart(monthly.set_index('mois'))
             else: st.info('Aucune dépense enregistrée.')
         st.subheader('Échéances documentaires')
-        due=qdf("SELECT titre,date_echeance,statut FROM ged_documents WHERE projet_id=? AND archive=0 AND date_echeance<>'' AND date_echeance<=? ORDER BY date_echeance",(pid,(date.today()+timedelta(days=30)).isoformat()))
+        due=qdf("SELECT id,titre,date_echeance,statut FROM ged_documents WHERE projet_id=? AND archive=0 AND date_echeance<>'' AND date_echeance<=? ORDER BY date_echeance",(pid,(date.today()+timedelta(days=30)).isoformat()))
         if due.empty: st.success('Aucune échéance documentaire dans les 30 prochains jours ou en retard.')
-        else: st.dataframe(due,hide_index=True,use_container_width=True)
+        else: nav.selectable(due,key=f"dashboard_due_{pid}",on_pick=nav.open_ged_document)
     else: st.info('Créez un projet pour afficher son pilotage financier.')
     st.subheader('Ressources globales')
     mats=get_stock_items('MATERIAU'); tools=get_stock_items('OUTILLAGE')
@@ -1102,7 +1103,8 @@ if page == "Tableau de bord":
 
 elif page == "Projets":
     st.header("Gestion des projets")
-    tab_list, tab_add, tab_edit, tab_duplicate = st.tabs(["Liste", "Ajouter", "Modifier / supprimer", "Dupliquer"])
+    tab_list, tab_add, tab_duplicate = st.tabs(["Liste et gestion", "Ajouter", "Dupliquer"])
+    tab_edit = tab_list
 
     with tab_list:
         d = qdf(
@@ -1114,8 +1116,9 @@ elif page == "Projets":
         if d.empty:
             st.info("Aucun projet enregistré.")
         else:
-            st.dataframe(
-                d,
+            nav.selectable(
+                d, key="projects", target="project_edit_select",
+                on_pick=lambda pid: nav.set_selection(pid,"project_duplicate_select","beram_project"),
                 use_container_width=True,
                 hide_index=True,
                 column_config={
@@ -1152,10 +1155,12 @@ elif page == "Projets":
         if not options:
             st.info("Aucun projet à modifier.")
         else:
-            selected_label = st.selectbox("Projet à modifier", list(options), key="project_edit_select")
-            pid = options[selected_label]
+            labels = {v:k for k,v in options.items()}
+            pid = nav.choose("Projet à consulter / modifier",labels,"project_edit_select",formatter=labels.get)
+            st.subheader(labels[pid])
+            st.button("Ouvrir le chiffrage de ce projet",key=f"project_open_{pid}",on_click=ui.open_project,args=(pid,"Chiffrage"))
             row = qdf("SELECT * FROM projets WHERE id=?", (pid,)).iloc[0]
-            with st.form("project_edit"):
+            with st.form(f"project_edit_{pid}"):
                 c1, c2, c3 = st.columns(3)
                 nom = c1.text_input("Nom du projet *", value=row["nom"] or "")
                 client = c2.text_input("Client / maître d’ouvrage", value=row["client"] or "")
@@ -1174,7 +1179,7 @@ elif page == "Projets":
                         st.success("Projet modifié.")
                         st.rerun()
             st.warning("La suppression efface également toutes les lignes de chiffrage du projet.")
-            confirm = st.checkbox("Je confirme la suppression définitive", key="confirm_project_delete")
+            confirm = st.checkbox("Je confirme la suppression définitive", key=f"confirm_project_delete_{pid}")
             if st.button("Supprimer le projet", disabled=not confirm, type="secondary"):
                 exec_sql("DELETE FROM projets WHERE id=?", (pid,))
                 st.success("Projet supprimé.")
@@ -1185,10 +1190,10 @@ elif page == "Projets":
         if not options:
             st.info("Aucun projet à dupliquer.")
         else:
-            source_label = st.selectbox("Projet source", list(options), key="project_duplicate_select")
-            source_id = options[source_label]
+            labels = {v:k for k,v in options.items()}
+            source_id = nav.choose("Projet source",labels,"project_duplicate_select",formatter=labels.get)
             source = qdf("SELECT * FROM projets WHERE id=?", (source_id,)).iloc[0]
-            with st.form("project_duplicate"):
+            with st.form(f"project_duplicate_{source_id}"):
                 new_name = st.text_input("Nom du nouveau projet", value=f"Copie de {source['nom']}")
                 copy_lines = st.checkbox("Recopier toutes les lignes de chiffrage", value=True)
                 if st.form_submit_button("Dupliquer le projet", type="primary"):
@@ -1221,14 +1226,14 @@ elif page == "Articles":
     corps_names = get_corps_metiers()["nom"].tolist()
     paths=category_paths()
     generics_shown, products_shown=catui.catalogue_filters(qdf,paths,corps_names,article_catalog(None,False))
-    tab_generic, tab_base, tab_offers, tab_docs, tab_extra, tab_quality = st.tabs(["Articles génériques", "Produits / variantes", "Tarifs fournisseurs", "Fiches techniques", "Catalogue enrichi", "Qualité et rapprochements"])
-    with tab_generic:
+    section=st.radio("Section du catalogue",["Articles génériques", "Produits / variantes", "Tarifs fournisseurs", "Fiches techniques", "Catalogue enrichi", "Qualité et rapprochements"],horizontal=True,key="catalogue_section",label_visibility="collapsed")
+    if section=="Articles génériques":
         catui.generic_screen(db,qdf,paths,corps_names,generics_shown,products_shown)
-    with tab_quality:
+    elif section=="Qualité et rapprochements":
         st.caption("Contrôle global du catalogue, indépendant des filtres de consultation.")
         catui.quality_screen(db,qdf,paths)
 
-    with tab_base:
+    elif section=="Produits / variantes":
         c1,c2=st.columns(2)
         show_inactive=c1.checkbox("Afficher les inactifs / rapprochés",key="art_inactive")
         d=products_shown.copy()
@@ -1237,10 +1242,12 @@ elif page == "Articles":
         if c2.checkbox("Favoris uniquement"): d=d[d.id.isin(qdf("SELECT id FROM articles WHERE favori=1").id)]
         mode=st.radio('Affichage',['Liste','Galerie'],horizontal=True)
         st.caption(f'{len(d)} produit(s) correspondant aux filtres')
+        editable_ids=set(d.loc[d.produit_canonique_id.isna(),"id"].tolist())
         if mode=='Liste':
             table=d[["generique","reference_article","article","marque","modele","reference_fabricant","dimensions","unite","Catégorie","fournisseur_moins_cher","prix_unitaire","tarif_disponible","actif"]].copy()
             table.loc[table.tarif_disponible.eq(0),"prix_unitaire"]=None
-            st.dataframe(table,use_container_width=True,hide_index=True,column_config={"generique":"Article générique","reference_article":"Référence interne","article":"Produit / variante","prix_unitaire":st.column_config.NumberColumn("Meilleur prix HT",format="%.2f €"),"tarif_disponible":st.column_config.CheckboxColumn("Tarif valide"),"actif":st.column_config.CheckboxColumn("Actif")})
+            # Les fiches rapprochées restent consultables ; leur gestion passe par Qualité.
+            nav.selectable(table,key="catalogue_products",ids=d.id.tolist(),on_pick=lambda aid: nav.select_product(aid,editable_ids),column_config={"generique":"Article générique","reference_article":"Référence interne","article":"Produit / variante","prix_unitaire":st.column_config.NumberColumn("Meilleur prix HT",format="%.2f €"),"tarif_disponible":st.column_config.CheckboxColumn("Tarif valide"),"actif":st.column_config.CheckboxColumn("Actif")})
         else:
             size=24
             pages=max(1,(len(d)+size-1)//size)
@@ -1253,11 +1260,13 @@ elif page == "Articles":
                             st.markdown('**'+str(r.article)+'**')
                             st.caption(str(r.fournisseur_moins_cher or 'Sans fournisseur'))
                             st.metric('Prix HT',catalogue_price(r))
+                            if st.button("Ouvrir la fiche",key=f"gallery_pick_{r.id}",on_click=nav.select_product,args=(r.id,editable_ids)):
+                                pass
                             article_media(r.id,f'gallery{r.id}')
                             stock_article_panel(r.id,f'gallery{r.id}')
 
         st.divider()
-        action=st.radio("Gestion de la fiche",["Créer un produit","Modifier / archiver / dupliquer"],horizontal=True,key="catalogue_action14")
+        action=st.radio("Gestion de la fiche",["Modifier / archiver / dupliquer","Créer un produit"],horizontal=True,key="catalogue_action14")
         if action=="Créer un produit":
             st.subheader("Ajouter un produit ou une variante")
             result=artui.article_form(db,qdf,category_paths(),corps_names,"catalogue_add")
@@ -1270,7 +1279,9 @@ elif page == "Articles":
                 labels={int(r.id):f"{r.generique} · {r.article} · {r.reference_article} · {norm(r.dimensions)}" for r in all_a.itertuples()}
                 aid=filters.select_value("Produit à modifier",labels,"catalogue_edit_pick",formatter=labels.get)
                 row=qdf("SELECT * FROM articles WHERE id=?",(aid,)).iloc[0].to_dict()
-                result=artui.article_form(db,qdf,category_paths(),corps_names,"catalogue_edit",row=row)
+                st.subheader(f"Fiche produit : {row['article']}")
+                nav.product_links(aid)
+                result=artui.article_form(db,qdf,category_paths(),corps_names,f"catalogue_edit_{aid}",row=row)
                 if result is not None:
                     st.session_state["stock_notice"]="Article modifié."
                     st.rerun()
@@ -1284,17 +1295,19 @@ elif page == "Articles":
                     except (ValueError,sqlite3.IntegrityError) as e: st.error(str(e))
             else: st.info("Aucun produit modifiable ne correspond aux filtres. Pour un produit archivé, cochez Afficher les inactifs.")
 
-    with tab_offers:
+    elif section=="Tarifs fournisseurs":
         all_a=products_shown[products_shown.produit_canonique_id.isna()]
         if all_a.empty: st.info("Aucun produit ne correspond aux filtres.")
         else:
             labels={int(r.id):f"{r.generique} · {r.article} · {r.reference_article} ({norm(r.dimensions)})" for r in all_a.itertuples()}
+            nav.product_table(all_a,"offers_products","offer_article15")
             aid=filters.select_value("Produit / variante",labels,"offer_article15",formatter=labels.get)
+            st.subheader(labels[aid])
             offers=qdf("SELECT * FROM v15_offres WHERE produit_id=? ORDER BY eligible DESC,prix_unitaire,id",(aid,))
             if not offers.empty:
                 show=offers[["id","article_id","fournisseur","reference_fournisseur","designation_fournisseur","prix_unitaire","date_prix","actif","eligible","url"]].copy()
                 show.loc[show.prix_unitaire.le(0),"prix_unitaire"]=None
-                st.dataframe(show,use_container_width=True,hide_index=True,column_config={"prix_unitaire":st.column_config.NumberColumn("Prix HT",format="%.2f €"),"actif":st.column_config.CheckboxColumn("Actif"),"eligible":st.column_config.CheckboxColumn("Comparé")})
+                nav.selectable(show,key=f"offers_{aid}",target=f"offer_edit_select15_{aid}",column_config={"prix_unitaire":st.column_config.NumberColumn("Prix HT",format="%.2f €"),"actif":st.column_config.CheckboxColumn("Actif"),"eligible":st.column_config.CheckboxColumn("Comparé")})
             best=get_best_offer(aid)
             st.metric("Meilleur tarif valable",money(best.prix_unitaire) if best is not None else "À renseigner")
             st.caption("Seules les offres actives, à prix positif, dont le fournisseur est actif et identifié sont comparées. Vérifiez le conditionnement ; la conversion d’unités viendra en V16.")
@@ -1334,11 +1347,13 @@ elif page == "Articles":
                     if st.button("Désactiver l’offre",key=f"offer_archive_{oid}",disabled=not bool(o.actif)):
                         exec_sql("UPDATE article_fournisseurs SET actif=0 WHERE id=?",(oid,)); st.rerun()
 
-    with tab_docs:
+    elif section=="Fiches techniques":
         all_a=products_shown
         if not all_a.empty:
             labels={int(r.id):f"{r.generique} · {r.article} · {r.reference_article}" for r in all_a.itertuples()}
+            nav.product_table(all_a,"docs_products","docs_article151")
             aid=filters.select_value("Article",labels,"docs_article151",formatter=labels.get)
+            st.subheader(labels[aid])
             up=st.file_uploader("Ajouter une fiche technique",type=["pdf","png","jpg","jpeg"],key=f"docs_upload_{aid}")
             if st.button("Enregistrer la fiche",disabled=up is None,key=f"doc_save_{aid}"):
                 chemin,original=save_uploaded_file(up,TECH_DIR,f"article_{aid}_"); exec_sql("INSERT INTO article_fiches(article_id,nom_fichier,chemin,type_mime,date_ajout) VALUES(?,?,?,?,?)",(aid,original,chemin,up.type,datetime.now().isoformat())); st.rerun()
@@ -1349,11 +1364,13 @@ elif page == "Articles":
 
         else: st.info("Aucun produit ne correspond aux filtres.")
 
-    with tab_extra:
+    elif section=="Catalogue enrichi":
         catalog=products_shown
         if not catalog.empty:
             labels={int(r.id):f"{r.generique} · {r.article} · {r.reference_article}" for r in catalog.itertuples()}
+            nav.product_table(catalog,"extra_products","extra_aid")
             aid=filters.select_value("Article à enrichir",labels,"extra_aid",formatter=labels.get)
+            st.subheader(labels[aid])
             row=qdf('SELECT * FROM articles WHERE id=?',(aid,)).iloc[0]
             st.caption("Catégorie héritée du générique : "+category_paths().get(row.categorie_id,"Non classé")+". Modifiez-la dans Articles génériques.")
             with st.form(f"classification_{aid}"):
@@ -1423,7 +1440,8 @@ elif page == "Articles":
 elif page == "Catégories d’articles":
     st.header('Arborescence du catalogue')
     paths=category_paths()
-    st.dataframe(pd.DataFrame([{'ID':i,'Chemin':v} for i,v in sorted(paths.items(),key=lambda x:x[1])]),hide_index=True)
+    tree_table=pd.DataFrame([{'ID':i,'Chemin':v} for i,v in sorted(paths.items(),key=lambda x:x[1])],columns=["ID","Chemin"])
+    nav.selectable(tree_table,key="categories",ids=tree_table.ID.tolist(),target="category_edit_pick")
     st.download_button('Exporter l’arborescence CSV',cv11.export_paths(paths),'categories.csv','text/csv')
     upload=st.file_uploader('Importer une arborescence CSV (colonne Chemin, séparateur ;)',type=['csv'],key='tree_import')
     if upload is not None and st.button('Importer les branches'):
@@ -1465,7 +1483,7 @@ elif page == "Catégories d’articles":
         name=st.text_input('Nom de la catégorie'); parent=category_select('Catégorie parente','cat_parent')
         if st.form_submit_button('Ajouter') and name.strip(): exec_sql('INSERT INTO article_categories(nom,parent_id) VALUES(?,?)',(name.strip(),parent)); st.rerun()
     if paths:
-        cid=st.selectbox('Catégorie à modifier',list(paths),format_func=paths.get)
+        cid=nav.choose('Catégorie à modifier',paths,'category_edit_pick',formatter=paths.get)
         row=qdf('SELECT * FROM article_categories WHERE id=?',(cid,)).iloc[0]
         with st.form(f'cat_edit{cid}'):
             name=st.text_input('Nom',value=row.nom); parent=category_select('Déplacer vers',f'cat_move{cid}',None if pd.isna(row.parent_id) else int(row.parent_id),descendants(cid))
@@ -1498,11 +1516,11 @@ elif page == "Catégories d’articles":
 
 elif page == "Référentiels":
     st.header("Référentiels")
-    tab_units,tab_brands,tab_sup,tab_features=st.tabs(["Unités","Marques","Fournisseurs","Modèles techniques"])
-    for tab,table,label in [(tab_units,"ref_unites","Unité"),(tab_brands,"ref_marques","Marque")]:
-        with tab:
+    ref_section=st.radio("Référentiels",["Unités","Marques","Fournisseurs","Modèles techniques"],horizontal=True,key="referential_section",label_visibility="collapsed")
+    for section,table,label in [("Unités","ref_unites","Unité"),("Marques","ref_marques","Marque")]:
+        if ref_section==section:
             entries=qdf(f"SELECT nom FROM {table} ORDER BY nom")
-            st.dataframe(entries,hide_index=True)
+            nav.selectable(entries,key=table,ids=entries.nom.tolist(),target=table+"_old")
             with st.form(f"{table}_new",clear_on_submit=True):
                 name=st.text_input(f"{label} à ajouter")
                 if st.form_submit_button("Ajouter"):
@@ -1510,16 +1528,16 @@ elif page == "Référentiels":
                         exec_sql(f"INSERT OR IGNORE INTO {table} VALUES(?)",(name.strip(),)); st.rerun()
                     else: st.error("Nom obligatoire.")
             if not entries.empty:
-                old=st.selectbox("Valeur à retirer",entries.nom.tolist(),key=table+"_old")
+                old=nav.choose("Valeur à retirer",entries.nom.tolist(),table+"_old")
                 field="unite" if table=="ref_unites" else "marque"
                 tables=["articles","stock_articles","ouvrages","lignes","ouvrage_composants"] if field=="unite" else ["articles","stock_articles"]
                 used=any(not qdf(f"SELECT 1 FROM {t} WHERE {field}=? COLLATE NOCASE LIMIT 1",(old,)).empty for t in tables)
                 if used: st.caption("Valeur utilisée : conservation obligatoire.")
                 if st.button("Retirer",disabled=used or (table=="ref_unites" and old=="U"),key=table+"_del"):
                     exec_sql(f"DELETE FROM {table} WHERE nom=?",(old,)); st.rerun()
-    with tab_sup:
+    if ref_section=="Fournisseurs":
         suppliers=qdf("SELECT * FROM fournisseurs ORDER BY nom")
-        st.dataframe(suppliers,hide_index=True)
+        nav.selectable(suppliers,key="suppliers",target="supplier_edit_pick")
         with st.form("supplier_admin_add",clear_on_submit=True):
             name=st.text_input("Nouveau fournisseur")
             if st.form_submit_button("Ajouter") and name.strip():
@@ -1527,14 +1545,14 @@ elif page == "Référentiels":
                 st.rerun()
         if not suppliers.empty:
             labels={int(r.id):r.nom for r in suppliers.itertuples()}
-            sid=st.selectbox("Fournisseur à modifier",list(labels),format_func=labels.get)
+            sid=nav.choose("Fournisseur à modifier",labels,"supplier_edit_pick",formatter=labels.get)
             r=suppliers.loc[suppliers.id==sid].iloc[0]
             with st.form(f"supplier_admin_edit_{sid}"):
                 email=st.text_input("E-mail",norm(r.email)); tel=st.text_input("Téléphone",norm(r.telephone)); adr=st.text_area("Adresse",norm(r.adresse)); actif=st.checkbox("Actif",bool(r.actif))
                 if st.form_submit_button("Enregistrer"):
                     exec_sql("UPDATE fournisseurs SET email=?,telephone=?,adresse=?,actif=? WHERE id=?",(email,tel,adr,int(actif),sid)); st.rerun()
             st.caption("Le nom est conservé dans les anciennes offres et écritures ; la désactivation masque le fournisseur dans les nouvelles sélections.")
-    with tab_features:
+    if ref_section=="Modèles techniques":
         cid=category_select("Catégorie des caractéristiques","ref_feature_cat")
         if cid is not None:
             st.caption("Les champs définis sur cette catégorie sont proposés à ses descendants.")
@@ -1556,7 +1574,8 @@ elif page == "Emplacements":
     locs=qdf("SELECT * FROM ref_emplacements")
     if paths:
         view=locs.copy(); view["Chemin"]=view.id.map(paths)
-        st.dataframe(view[["code","Chemin","description"]].sort_values("Chemin"),hide_index=True,use_container_width=True)
+        view=view.sort_values("Chemin")
+        nav.selectable(view[["code","Chemin","description"]],key="locations",ids=view.id.tolist(),target="location_admin_select")
     label=lambda i:"— Racine —" if i is None else paths[i]
     with st.form("location_admin_create",clear_on_submit=True):
         name=st.text_input("Nom *"); parent=st.selectbox("Parent",[None]+list(paths),format_func=label)
@@ -1567,12 +1586,13 @@ elif page == "Emplacements":
                 st.rerun()
             except (ValueError,sqlite3.Error) as e: st.error(str(e))
     if paths:
-        cid=st.selectbox("Consulter / modifier",list(paths),format_func=paths.get,key="location_admin_select")
+        cid=nav.choose("Consulter / modifier",paths,"location_admin_select",formatter=paths.get)
         row=locs.loc[locs.id==cid].iloc[0]
         path=paths[cid]
         subset=items[items.emplacement.fillna('').map(lambda x:refs.folded(x)==refs.folded(path) or refs.folded(x).startswith(refs.folded(path)+' / '))]
         st.metric("Valeur du contenu HT",money(subset.valeur_stock.sum()))
-        st.dataframe(subset[["type_stock","designation","emplacement","stock_actuel","unite","valeur_stock"]],hide_index=True,use_container_width=True)
+        types=subset.set_index("id").type_stock.to_dict()
+        nav.selectable(subset[["type_stock","designation","emplacement","stock_actuel","unite","valeur_stock"]],key=f"location_contents_{cid}",ids=subset.id.tolist(),on_pick=lambda item: nav.open_stock_item(item,types[item]))
         with db() as con: excluded=refs.location_descendants(con,cid)
         options=[None]+[i for i in paths if i not in excluded]
         with st.form(f"location_admin_edit_{cid}"):
@@ -1593,14 +1613,16 @@ elif page == "Ouvrages":
     st.header("Gestion des ouvrages")
     st.caption("Un ouvrage regroupe plusieurs articles et consommations unitaires. Exemple : 1 ml de semelle filante avec béton, acier, coffrage et main-d’œuvre.")
     corps_names = get_corps_metiers()["nom"].tolist()
-    tab_list, tab_add, tab_edit, tab_components, tab_dup = st.tabs(["Liste", "Ajouter", "Modifier / supprimer", "Composition", "Dupliquer"])
+    tab_list, tab_add, tab_dup = st.tabs(["Liste et gestion", "Ajouter", "Dupliquer"])
+    tab_edit = tab_list
+    tab_components = tab_list
 
     with tab_list:
         d = qdf("""SELECT o.id,o.code,o.nom,o.corps_metier,o.unite,o.description,o.actif,
             COUNT(c.id) composants, COALESCE(SUM(c.quantite_unitaire*c.prix_unitaire*c.coefficient),0) prix_unitaire_calcule
             FROM ouvrages o LEFT JOIN ouvrage_composants c ON c.ouvrage_id=o.id
             GROUP BY o.id ORDER BY o.corps_metier,o.nom""")
-        st.dataframe(d, use_container_width=True, hide_index=True,
+        nav.selectable(d,key="ouvrages",target="ouv_pick",on_pick=lambda oid: nav.set_selection(oid,"ouv_dup"),
             column_config={"actif": st.column_config.CheckboxColumn("Actif"), "prix_unitaire_calcule": st.column_config.NumberColumn("Prix ouvrage HT", format="%.2f €")})
 
     with tab_add:
@@ -1619,13 +1641,14 @@ elif page == "Ouvrages":
                     st.rerun()
 
     ouvrages=qdf("SELECT * FROM ouvrages ORDER BY corps_metier,nom")
-    labels={f"{r.nom} | {r.corps_metier} (#{r.id})":int(r.id) for r in ouvrages.itertuples()}
+    labels={int(r.id):f"{r.nom} | {r.corps_metier} (#{r.id})" for r in ouvrages.itertuples()}
     with tab_edit:
         if not labels: st.info("Aucun ouvrage.")
         else:
-            lab=st.selectbox("Ouvrage",list(labels),key="ouv_edit")
-            oid=labels[lab]; row=ouvrages[ouvrages.id==oid].iloc[0]
-            with st.form("ouvrage_edit"):
+            oid=nav.choose("Ouvrage à consulter / modifier",labels,"ouv_pick",formatter=labels.get)
+            row=ouvrages[ouvrages.id==oid].iloc[0]
+            st.subheader(row.nom)
+            with st.form(f"ouvrage_edit_{oid}"):
                 c1,c2,c3,c4=st.columns(4)
                 code=c1.text_input("Code",value=row.code or "")
                 nom=c2.text_input("Nom *",value=row.nom)
@@ -1636,25 +1659,27 @@ elif page == "Ouvrages":
                 if st.form_submit_button("Enregistrer",type="primary"):
                     exec_sql("UPDATE ouvrages SET code=?,nom=?,corps_metier=?,unite=?,description=?,actif=? WHERE id=?",(code.strip(),nom.strip(),corps,unite,desc.strip(),int(actif),oid))
                     st.success("Ouvrage modifié."); st.rerun()
-            if st.checkbox("Je confirme la suppression définitive",key="del_ouv_confirm") and st.button("Supprimer l’ouvrage"):
+            if st.checkbox("Je confirme la suppression définitive",key=f"del_ouv_confirm_{oid}") and st.button("Supprimer l’ouvrage"):
                 exec_sql("DELETE FROM ouvrages WHERE id=?",(oid,)); st.success("Ouvrage supprimé."); st.rerun()
 
     with tab_components:
         if not labels: st.info("Créez d’abord un ouvrage.")
         else:
-            lab=st.selectbox("Ouvrage à composer",list(labels),key="ouv_comp")
-            oid=labels[lab]
+            oid=st.session_state["ouv_pick"]
+            st.subheader("Composition — "+labels[oid])
             comps=qdf("""SELECT c.id,c.article_id,c.libelle,c.quantite_unitaire,c.unite,c.prix_unitaire,c.coefficient,c.ordre,
                 c.quantite_unitaire*c.prix_unitaire*c.coefficient total_ht
                 FROM ouvrage_composants c WHERE c.ouvrage_id=? ORDER BY c.ordre,c.id""",(oid,))
-            st.dataframe(comps,use_container_width=True,hide_index=True,column_config={"prix_unitaire":st.column_config.NumberColumn("PU HT",format="%.2f €"),"total_ht":st.column_config.NumberColumn("Total unitaire HT",format="%.2f €")})
+            nav.selectable(comps,key=f"components_{oid}",target=f"comp_del_{oid}",column_config={"prix_unitaire":st.column_config.NumberColumn("PU HT",format="%.2f €"),"total_ht":st.column_config.NumberColumn("Total unitaire HT",format="%.2f €")})
             arts=article_catalog().rename(columns={"fournisseur_moins_cher":"fournisseur","reference_fournisseur":"reference"})
             arts=filter_categories(arts,"ouvrage_cat")
-            art_labels=["— Composant libre —"]+[f"{r.article} · {r.reference_article} | {r.fournisseur or '-'} | {catalogue_price(r)} / {r.unite}" for r in arts.itertuples()]
-            selected_label=st.selectbox("Article",art_labels,key="ouv_art")
-            sel=None if selected_label==art_labels[0] else arts.iloc[art_labels.index(selected_label)-1]
+            art_labels={0:"— Composant libre —",**{int(r.id):f"{r.article} · {r.reference_article} | {r.fournisseur or '-'} | {catalogue_price(r)} / {r.unite}" for r in arts.itertuples()}}
+            with st.expander("Choisir un article dans le tableau"):
+                nav.selectable(arts[["article","reference_article","unite","prix_unitaire"]],key=f"ouvrage_article_{oid}",ids=arts.id.tolist(),target=f"ouv_art_{oid}")
+            aid=nav.choose("Article",art_labels,f"ouv_art_{oid}",formatter=art_labels.get)
+            sel=None if aid==0 else arts.loc[arts.id==aid].iloc[0]
             article_media(None if sel is None else sel.id,"ouvrage_media")
-            with st.form("component_add"):
+            with st.form(f"component_add_{oid}_{None if sel is None else int(sel.id)}"):
                 c1,c2,c3,c4=st.columns(4)
                 lib=c1.text_input("Libellé *",value="" if sel is None else str(sel.article))
                 qty=c2.number_input("Consommation par unité d’ouvrage",min_value=0.0,value=1.0,step=0.01)
@@ -1670,17 +1695,28 @@ elif page == "Ouvrages":
                         exec_sql("INSERT INTO ouvrage_composants(ouvrage_id,article_id,libelle,quantite_unitaire,unite,prix_unitaire,coefficient,ordre) VALUES(?,?,?,?,?,?,?,?)",(oid,None if sel is None else int(sel.id),lib.strip(),qty,unit.strip(),pu,coef,int(ordre)))
                         st.success("Composant ajouté."); st.rerun()
             if not comps.empty:
-                comp_labels={f"#{r.id} - {r.libelle}":int(r.id) for r in comps.itertuples()}
-                cl=st.selectbox("Composant à supprimer",list(comp_labels),key="comp_del")
-                if st.button("Supprimer ce composant"):
-                    exec_sql("DELETE FROM ouvrage_composants WHERE id=?",(comp_labels[cl],)); st.success("Composant supprimé."); st.rerun()
+                comp_labels={int(r.id):f"#{r.id} - {r.libelle}" for r in comps.itertuples()}
+                cl=nav.choose("Composant à gérer",comp_labels,f"comp_del_{oid}",formatter=comp_labels.get)
+                comp=comps.loc[comps.id==cl].iloc[0]
+                with st.form(f"component_edit_{cl}"):
+                    col1,col2,col3,col4=st.columns(4)
+                    lib=col1.text_input("Libellé",value=comp.libelle)
+                    qty=col2.number_input("Consommation",min_value=0.,value=float(comp.quantite_unitaire))
+                    price=col3.number_input("Prix HT",min_value=0.,value=float(comp.prix_unitaire))
+                    coeff=col4.number_input("Coefficient",min_value=0.,value=float(comp.coefficient))
+                    if st.form_submit_button("Modifier le composant"):
+                        if lib.strip():
+                            exec_sql("UPDATE ouvrage_composants SET libelle=?,quantite_unitaire=?,prix_unitaire=?,coefficient=? WHERE id=? AND ouvrage_id=?",(lib.strip(),qty,price,coeff,cl,oid)); st.rerun()
+                        else: st.error("Le libellé est obligatoire.")
+                if st.button("Supprimer ce composant",key=f"comp_remove_{cl}"):
+                    exec_sql("DELETE FROM ouvrage_composants WHERE id=? AND ouvrage_id=?",(cl,oid)); st.success("Composant supprimé."); st.rerun()
 
     with tab_dup:
         if not labels: st.info("Aucun ouvrage à dupliquer.")
         else:
-            lab=st.selectbox("Ouvrage source",list(labels),key="ouv_dup")
-            oid=labels[lab]; source=ouvrages[ouvrages.id==oid].iloc[0]
-            with st.form("ouvrage_dup"):
+            oid=nav.choose("Ouvrage source",labels,"ouv_dup",formatter=labels.get)
+            source=ouvrages[ouvrages.id==oid].iloc[0]
+            with st.form(f"ouvrage_dup_{oid}"):
                 new_name=st.text_input("Nom du nouvel ouvrage",value=f"Copie de {source.nom}")
                 new_code=st.text_input("Nouveau code",value=f"{source.code or ''}-COPIE".strip("-"))
                 if st.form_submit_button("Dupliquer avec ses composants",type="primary"):
@@ -1694,11 +1730,12 @@ elif page == "Ouvrages":
 elif page == "Corps de métier":
     st.header("Paramétrage des corps de métier")
     st.caption("Les corps de métier alimentent les listes proposées dans les articles et les chiffrages.")
-    tab_list, tab_add, tab_edit = st.tabs(["Liste", "Ajouter", "Modifier / supprimer"])
+    tab_list, tab_add = st.tabs(["Liste et gestion", "Ajouter"])
+    tab_edit = tab_list
 
     with tab_list:
         d = get_corps_metiers(active_only=False)
-        st.dataframe(d, use_container_width=True, hide_index=True, column_config={"actif": st.column_config.CheckboxColumn("Actif")})
+        nav.selectable(d,key="trades",target="trade_edit_select",column_config={"actif": st.column_config.CheckboxColumn("Actif")})
 
     with tab_add:
         with st.form("trade_add", clear_on_submit=True):
@@ -1720,11 +1757,10 @@ elif page == "Corps de métier":
         if d.empty:
             st.info("Aucun corps de métier.")
         else:
-            labels = {f"{r.nom} (#{r.id})": int(r.id) for r in d.itertuples()}
-            label = st.selectbox("Corps de métier", list(labels), key="trade_edit_select")
-            cid = labels[label]
+            labels = {int(r.id):f"{r.nom} (#{r.id})" for r in d.itertuples()}
+            cid = nav.choose("Corps de métier",labels,"trade_edit_select",formatter=labels.get)
             row = d[d["id"] == cid].iloc[0]
-            with st.form("trade_edit"):
+            with st.form(f"trade_edit_{cid}"):
                 nom = st.text_input("Nom *", value=row["nom"])
                 ordre = st.number_input("Ordre d’affichage", min_value=0, value=int(row["ordre"] or 0), step=1)
                 actif = st.checkbox("Actif", value=bool(row["actif"]))
@@ -1750,7 +1786,7 @@ elif page == "Corps de métier":
             if uses_articles or uses_lines:
                 st.warning(f"Suppression impossible : {uses_articles} article(s) et {uses_lines} ligne(s) de chiffrage utilisent ce corps de métier. Vous pouvez le désactiver ou le renommer.")
             else:
-                confirm = st.checkbox("Je confirme la suppression définitive", key="confirm_trade_delete")
+                confirm = st.checkbox("Je confirme la suppression définitive", key=f"confirm_trade_delete_{cid}")
                 if st.button("Supprimer le corps de métier", disabled=not confirm):
                     exec_sql("DELETE FROM corps_metiers WHERE id=?", (cid,))
                     st.success("Corps de métier supprimé.")
@@ -1819,8 +1855,9 @@ elif page == "Chiffrage":
                 display = zone_df[["id","libelle","fournisseur","reference","quantite","unite","prix_unitaire","coefficient","total_ht","groupe_ouvrage"]].copy()
                 display["type"] = display["groupe_ouvrage"].apply(lambda x: "Ouvrage" if pd.notna(x) and str(x).strip() else "Article")
                 display = display[["id","type","libelle","fournisseur","reference","quantite","unite","prix_unitaire","coefficient","total_ht"]]
-                st.dataframe(
-                    display,
+                nav.selectable(
+                    display, key=f"estimate_{pid}_{selected_corps}_{zone_name}", target="manage_line",
+                    extra={"manage_type":"Ligne d’article / composant"},
                     use_container_width=True,
                     hide_index=True,
                     column_config={
@@ -1829,6 +1866,12 @@ elif page == "Chiffrage":
                         "total_ht": st.column_config.NumberColumn("Total HT", format="%.2f €"),
                     },
                 )
+                group_rows=zone_df[zone_df.groupe_ouvrage.notna() & zone_df.groupe_ouvrage.astype(str).str.strip().ne("")]
+                if not group_rows.empty:
+                    gs=group_rows.groupby("groupe_ouvrage",as_index=False).agg(libelle=("libelle","first"),quantite=("ouvrage_quantite","first"),total_ht=("total_ht","sum"))
+                    gs["libelle"]=gs.libelle.str.split(" — ").str[0]
+                    st.markdown("**Ouvrages complets de cette pièce**")
+                    nav.selectable(gs[["libelle","quantite","total_ht"]],ids=gs.groupe_ouvrage.tolist(),key=f"estimate_groups_{pid}_{zone_name}",target="manage_ouvrage",extra={"manage_type":"Ouvrage complet"},column_config={"total_ht":st.column_config.NumberColumn("Total HT",format="%.2f €")})
                 st.markdown(f"**Sous-total {zone_name} : {money(subtotal)} HT**")
 
                 article_ids = [int(x) for x in zone_df["article_id"].dropna().unique().tolist()]
@@ -1863,11 +1906,14 @@ elif page == "Chiffrage":
                             st.divider()
 
     st.divider()
-    tab_article, tab_ouvrage, tab_devis, tab_actions = st.tabs(["➕ Ajouter un article", "🏗️ Ajouter un ouvrage", "📎 Devis externe", "✏️ Modifier / dupliquer / supprimer"])
+    tab_actions = st.container(border=True)
+    tab_article, tab_ouvrage, tab_devis = st.tabs(["➕ Ajouter un article", "🏗️ Ajouter un ouvrage", "📎 Devis externe"])
 
     with tab_article:
         arts = filter_categories(article_catalog(selected_corps, True),"chif_cat")
         art_labels={int(r.id):f"{r.article} | {r.reference_article} | {norm(r.dimensions)} | {r.fournisseur_moins_cher or 'aucune offre'} | {catalogue_price(r)} / {r.unite}" for r in arts.itertuples()}
+        with st.expander("Choisir un article dans le tableau"):
+            nav.selectable(arts[["article","reference_article","dimensions","unite","fournisseur_moins_cher","prix_unitaire"]],key=f"estimate_article_{pid}_{selected_corps}",ids=arts.id.tolist(),target="article_choice14")
         article_options=[0]+list(art_labels)
         new_aid=st.session_state.pop("new_article_id",None)
         if new_aid is not None and int(new_aid) in art_labels:
@@ -1921,9 +1967,9 @@ elif page == "Chiffrage":
         if ouvrages.empty:
             st.info("Aucun ouvrage actif pour ce corps de métier. Créez-en dans Administration > Ouvrages.")
         else:
-            ouv_labels = {f"{r.nom} | {money(r.prix_unitaire)} / {r.unite}": int(r.id) for r in ouvrages.itertuples()}
-            lab = st.selectbox("Ouvrage", list(ouv_labels), key="insert_ouvrage")
-            oid = ouv_labels[lab]
+            ouv_labels = {int(r.id):f"{r.nom} | {money(r.prix_unitaire)} / {r.unite}" for r in ouvrages.itertuples()}
+            nav.selectable(ouvrages,key=f"estimate_works_{pid}_{selected_corps}",target="insert_ouvrage")
+            oid = nav.choose("Ouvrage",ouv_labels,"insert_ouvrage",formatter=ouv_labels.get)
             selected_ouv = ouvrages[ouvrages.id == oid].iloc[0]
             comps = qdf("SELECT article_id,libelle,quantite_unitaire,unite,prix_unitaire,coefficient,ordre FROM ouvrage_composants WHERE ouvrage_id=? ORDER BY ordre,id", (oid,))
             c1,c2,c3=st.columns(3)
@@ -2048,13 +2094,13 @@ elif page == "Chiffrage":
         if trade_lines.empty:
             st.info("Ajoutez d’abord une ligne ou un ouvrage.")
         else:
-            action_type = st.radio("Élément à gérer", ["Ligne d’article / composant", "Ouvrage complet"], horizontal=True)
+            st.subheader("Modifier / dupliquer / supprimer la sélection")
+            action_type = st.radio("Élément à gérer", ["Ligne d’article / composant", "Ouvrage complet"], horizontal=True,key="manage_type")
             if action_type == "Ligne d’article / composant":
-                labels = {f"#{r.id} | {r.zone} | {r.libelle} | {money(r.total_ht)}": int(r.id) for r in trade_lines.itertuples()}
-                line_label = st.selectbox("Ligne", list(labels), key="manage_line")
-                lid = labels[line_label]
+                labels = {int(r.id):f"#{r.id} | {r.zone} | {r.libelle} | {money(r.total_ht)}" for r in trade_lines.itertuples()}
+                lid = nav.choose("Ligne",labels,"manage_line",formatter=labels.get)
                 row = trade_lines[trade_lines["id"] == lid].iloc[0]
-                with st.form("line_edit"):
+                with st.form(f"line_edit_{pid}_{lid}"):
                     c1, c2, c3, c4 = st.columns(4)
                     zone = c1.text_input("Pièce / zone", value=row["zone"] or "")
                     libelle = c2.text_input("Libellé", value=row["libelle"] or "")
@@ -2101,13 +2147,12 @@ elif page == "Chiffrage":
                         ouvrage_coeff_global=("ouvrage_coeff_global", "first"),
                         total_ht=("total_ht", "sum"),
                     )
-                    group_labels = {f"{r.zone} | {str(r.libelle).split(' — ')[0]} | {money(r.total_ht)}": r.groupe_ouvrage for r in group_summary.itertuples()}
-                    glab = st.selectbox("Ouvrage", list(group_labels), key="manage_ouvrage")
-                    group_id = group_labels[glab]
+                    group_labels = {r.groupe_ouvrage:f"{r.zone} | {str(r.libelle).split(' — ')[0]} | {money(r.total_ht)}" for r in group_summary.itertuples()}
+                    group_id = nav.choose("Ouvrage",group_labels,"manage_ouvrage",formatter=group_labels.get)
                     grow = group_summary[group_summary["groupe_ouvrage"] == group_id].iloc[0]
                     old_qty = float(grow["ouvrage_quantite"] or 1)
                     old_coef = float(grow["ouvrage_coeff_global"] or 1)
-                    with st.form("ouvrage_group_edit"):
+                    with st.form(f"ouvrage_group_edit_{pid}_{group_id}"):
                         c1, c2, c3 = st.columns(3)
                         new_zone = c1.text_input("Pièce / zone", value=grow["zone"] or "")
                         new_qty = c2.number_input("Quantité globale", min_value=0.0, value=old_qty, step=0.1)
@@ -2145,15 +2190,13 @@ elif page == "Stock":
     st.header("Stock matériaux et inventaire de l’outillage")
     st.caption("Suivi des quantités, mouvements, affectations chantier, seuils d’alerte et inventaires physiques.")
 
-    tab_dash, tab_mat, tab_tools, tab_move, tab_inv, tab_import = st.tabs([
-        "Tableau de bord", "Matériaux", "Outillage", "Mouvements", "Inventaires", "Import / paramètres"
-    ])
+    stock_section=st.radio("Section stock",["Tableau de bord", "Matériaux", "Outillage", "Mouvements", "Inventaires", "Import / paramètres"],horizontal=True,key="stock_section",label_visibility="collapsed")
 
     materials = get_stock_items("MATERIAU")
     tools = get_stock_items("OUTILLAGE")
     all_items = pd.concat([materials, tools], ignore_index=True) if not materials.empty or not tools.empty else pd.DataFrame()
 
-    with tab_dash:
+    if stock_section=="Tableau de bord":
         mat_value = float(materials["valeur_stock"].sum()) if not materials.empty else 0.0
         tool_value = float(tools["valeur_stock"].sum()) if not tools.empty else 0.0
         alerts = materials[materials["stock_actuel"] <= materials["stock_minimal"]] if not materials.empty else pd.DataFrame()
@@ -2166,14 +2209,15 @@ elif page == "Stock":
         c4.metric("Alertes de réapprovisionnement", len(alerts))
         if not alerts.empty:
             st.subheader("Alertes stock matériaux")
-            st.dataframe(alerts[["categorie","designation","emplacement","stock_actuel","stock_minimal","unite"]],
-                use_container_width=True, hide_index=True)
-        recent = qdf("""SELECT sm.date_mouvement,sa.type_stock,sa.designation,sm.type_mouvement,
+            nav.selectable(alerts[["categorie","designation","emplacement","stock_actuel","stock_minimal","unite"]],key="stock_alerts",ids=alerts.id.tolist(),on_pick=lambda item: nav.open_stock_item(item,"MATERIAU"))
+        recent = qdf("""SELECT sm.id,sm.article_stock_id,sm.date_mouvement,sa.type_stock,sa.designation,sm.type_mouvement,
             sm.quantite,sm.responsable,sm.reference_piece FROM stock_mouvements sm
             JOIN stock_articles sa ON sa.id=sm.article_stock_id ORDER BY sm.id DESC LIMIT 20""")
         st.subheader("Derniers mouvements")
         if recent.empty: st.info("Aucun mouvement enregistré.")
-        else: st.dataframe(recent, use_container_width=True, hide_index=True)
+        else:
+            recent_map={r.id:(r.article_stock_id,r.type_stock) for r in recent.itertuples()}
+            nav.selectable(recent.drop(columns=["article_stock_id"]),key="stock_recent",on_pick=lambda mid: nav.open_stock_item(*recent_map[mid]))
 
     def stock_management_tab(stock_type, data, key_prefix):
         label = "matériau" if stock_type == "MATERIAU" else "outil"
@@ -2190,10 +2234,11 @@ elif page == "Stock":
                 cols = ["id","article_id","categorie","reference","designation","emplacement","unite","stock_actuel","stock_minimal","prix_unitaire","valeur_stock"]
                 if stock_type == "OUTILLAGE":
                     cols += ["marque","modele","numero_serie","etat_outillage","responsable","fin_garantie"]
-                st.dataframe(filtered[cols], use_container_width=True, hide_index=True,
+                nav.selectable(filtered[cols], key=f"stock_{key_prefix}",target=f"{key_prefix}_edit_select",on_pick=lambda item: nav.set_selection(item,"movement_item14"),
                     column_config={"prix_unitaire": st.column_config.NumberColumn("PU",format="%.2f €"),
                     "valeur_stock": st.column_config.NumberColumn("Valeur",format="%.2f €")})
         with right:
+            edit_panel=st.container()
             st.subheader(f"Ajouter un {label}")
             with st.form(f"{key_prefix}_add", clear_on_submit=True):
                 c1,c2=st.columns(2)
@@ -2245,12 +2290,15 @@ elif page == "Stock":
                                 VALUES(?,?,?,?,?,?,?,?)""",(item_id,"Stock initial",initial,price,location,date.today().isoformat(),"INITIAL","Création article"))
                         st.success(f"{label.capitalize()} ajouté.")
                         st.rerun()
-            if not data.empty:
+        with edit_panel:
+            if not filtered.empty:
                 st.subheader("Modifier / supprimer")
-                choices={f"#{r.id} | {r.designation}":int(r.id) for r in data.itertuples()}
-                selected=st.selectbox(f"Choisir un {label}",list(choices),key=f"{key_prefix}_edit_select")
-                item_id=choices[selected]
-                row=data[data.id==item_id].iloc[0]
+                choices={int(r.id):f"#{r.id} | {r.designation}" for r in filtered.itertuples()}
+                item_id=nav.choose(f"Choisir un {label}",choices,f"{key_prefix}_edit_select",formatter=choices.get)
+                row=filtered[filtered.id==item_id].iloc[0]
+                st.button("Enregistrer un mouvement pour cette fiche",key=f"stock_goto_move_{item_id}",on_click=nav.open_movement,args=(item_id,))
+                if row.photo_chemin:
+                    attachment_download_and_preview(row.photo_chemin,Path(row.photo_chemin).name,f"stock_detail_{item_id}")
                 with st.form(f"{key_prefix}_edit_{item_id}"):
                     ed_desc=st.text_input("Désignation",value=norm(row.designation))
                     c1,c2=st.columns(2)
@@ -2283,17 +2331,19 @@ elif page == "Stock":
                             exec_sql("""UPDATE stock_articles SET designation=?,categorie=?,reference=?,emplacement=?,stock_minimal=?,
                             prix_unitaire=?,etat_outillage=?,article_id=? WHERE id=?""",(ed_desc,ed_cat,ed_ref,ed_loc,ed_min,ed_price,ed_state or None,ed_article_id,item_id))
                             st.success("Modification enregistrée."); st.rerun()
-                confirm=st.checkbox("Confirmer la suppression",key=f"{key_prefix}_delete_confirm")
-                if st.button("Supprimer",disabled=not confirm,key=f"{key_prefix}_delete"):
+                confirm=st.checkbox("Confirmer la suppression",key=f"{key_prefix}_delete_confirm_{item_id}")
+                if st.button("Supprimer",disabled=not confirm,key=f"{key_prefix}_delete_{item_id}"):
                     delete_stored_file(row.photo_chemin)
                     exec_sql("DELETE FROM stock_articles WHERE id=?",(item_id,)); st.rerun()
 
-    with tab_mat:
+    if stock_section=="Matériaux":
         with st.container(border=True):
             st.subheader("Créer depuis le catalogue / entrée ou sortie rapide")
             catalog=filter_categories(article_catalog(None,True),"stock_quick_category")
             if not catalog.empty:
                 labels={int(r.id):f"#{r.id} — {r.article}" for r in catalog.itertuples()}
+                with st.expander("Choisir un article dans le tableau"):
+                    nav.product_table(catalog,"stock_quick_products","stock_quick_article")
                 aid=filters.select_value("Article du catalogue",labels,"stock_quick_article",formatter=labels.get)
                 stock_article_panel(aid,f"stock_module_{aid}")
             else: st.info("Aucun article dans cette catégorie.")
@@ -2305,16 +2355,16 @@ elif page == "Stock":
                 totals['article']=totals.article_id.map(article_catalog(None,False).set_index('id').article)
                 st.dataframe(totals[['article','unite','quantite','valeur','emplacements']],hide_index=True,use_container_width=True)
         stock_management_tab("MATERIAU", materials, "materials")
-    with tab_tools:
+    if stock_section=="Outillage":
         stock_management_tab("OUTILLAGE", tools, "tools")
 
-    with tab_move:
+    if stock_section=="Mouvements":
         if all_items.empty:
             st.warning("Ajoutez d’abord un article de stock.")
         else:
             st.subheader("Enregistrer un mouvement")
             choices={int(r.id):f"[{r.type_stock}] #{r.id} | {r.designation} | {r.emplacement or 'Sans emplacement'} — {r.stock_actuel:g} {r.unite}" for r in all_items.itertuples()}
-            item_id=st.selectbox("Article / outil",list(choices),format_func=choices.get,key="movement_item14")
+            item_id=nav.choose("Article / outil",choices,"movement_item14",formatter=choices.get)
             item=all_items.loc[all_items.id==item_id].iloc[0]
             mov_type=st.selectbox("Type",["Entrée","Sortie","Retour","Affectation chantier","Prêt","Mise au rebut","Ajustement +","Ajustement -","Transfert"],key="movement_type14")
             with st.form(f"stock_movement_{item_id}_{mov_type}",clear_on_submit=True):
@@ -2356,9 +2406,16 @@ elif page == "Stock":
                 sm.emplacement_source,sm.emplacement_destination,sm.transfert_id,p.nom projet,sm.reference_piece,sm.responsable,sm.commentaire
                 FROM stock_mouvements sm JOIN stock_articles sa ON sa.id=sm.article_stock_id
                 LEFT JOIN projets p ON p.id=sm.projet_id ORDER BY sm.id DESC LIMIT 500""")
-            st.dataframe(hist,use_container_width=True,hide_index=True)
+            nav.selectable(hist,key="stock_movement_history",target="stock_history_pick")
+            if not hist.empty:
+                labels={int(r.id):f"#{r.id} — {r.date_mouvement} — {r.designation} — {r.type_mouvement}" for r in hist.itertuples()}
+                mid=nav.choose("Mouvement à consulter",labels,"stock_history_pick",formatter=labels.get)
+                proof=qdf("SELECT justificatif_chemin,justificatif_nom FROM stock_mouvements WHERE id=?",(mid,)).iloc[0]
+                st.caption(labels[mid])
+                if proof.justificatif_chemin:
+                    attachment_download_and_preview(proof.justificatif_chemin,proof.justificatif_nom or "Justificatif",f"stock_movement_doc_{mid}")
 
-    with tab_inv:
+    if stock_section=="Inventaires":
         st.subheader("Créer et réaliser un inventaire")
         invs=qdf("SELECT * FROM stock_inventaires ORDER BY id DESC")
         with st.form("inventory_create",clear_on_submit=True):
@@ -2378,9 +2435,9 @@ elif page == "Stock":
                         (inv_id,int(r.id),float(r.stock_actuel),float(r.stock_actuel),norm(r.etat_outillage)))
                 st.success("Inventaire créé."); st.rerun()
         if not invs.empty:
-            labels={f"#{r.id} | {r.type_stock} | {r.date_inventaire} | {r.emplacement or 'Tous'} | {r.statut}":int(r.id) for r in invs.itertuples()}
-            chosen=st.selectbox("Inventaire",list(labels))
-            inv_id=labels[chosen]
+            nav.selectable(invs,key="inventories",target="inventory_pick")
+            labels={int(r.id):f"#{r.id} | {r.type_stock} | {r.date_inventaire} | {r.emplacement or 'Tous'} | {r.statut}" for r in invs.itertuples()}
+            inv_id=nav.choose("Inventaire",labels,"inventory_pick",formatter=labels.get)
             inv=invs[invs.id==inv_id].iloc[0]
             lines=qdf("""SELECT sil.id,sil.article_stock_id,sa.reference,sa.designation,sa.unite,
                 sil.quantite_theorique,sil.quantite_comptee,sil.etat_constate,sil.observation
@@ -2410,7 +2467,7 @@ elif page == "Stock":
                     exec_sql("UPDATE stock_inventaires SET statut='Clôturé',date_cloture=? WHERE id=?",(date.today().isoformat(),inv_id))
                     st.success("Inventaire clôturé et stock ajusté."); st.rerun()
 
-    with tab_import:
+    if stock_section=="Import / paramètres":
         st.write("Le fichier **Stock-bdd.csv** fourni est importé automatiquement lors du premier démarrage d’une base vide.")
         uploaded=st.file_uploader("Importer ou compléter depuis un CSV Stock-Pratique",type=["csv"],key="stock_csv_import")
         if uploaded and st.button("Importer le CSV"):
@@ -2436,9 +2493,9 @@ elif page == "GED":
     else:
         selected_project = active_project_label(opts)
         pid = opts[selected_project]
-        tabs = st.tabs(["Tableau de bord", "Documents", "Ajouter", "Échéances", "Catégories"])
+        section = st.radio("Section GED",["Tableau de bord", "Documents", "Ajouter", "Échéances", "Catégories"],horizontal=True,key="ged_section",label_visibility="collapsed")
 
-        with tabs[0]:
+        if section=="Tableau de bord":
             today_iso = date.today().isoformat()
             in_30 = (date.today() + timedelta(days=30)).isoformat()
             metrics = qdf(
@@ -2468,7 +2525,7 @@ elif page == "GED":
                 st.subheader("Répartition documentaire")
                 st.bar_chart(by_cat.set_index("categorie"))
             recent = qdf(
-                """SELECT d.titre, COALESCE(c.nom,'Sans catégorie') categorie,
+                """SELECT d.id,d.titre, COALESCE(c.nom,'Sans catégorie') categorie,
                    d.statut, d.version_courante, d.date_modification
                    FROM ged_documents d LEFT JOIN ged_categories c ON c.id=d.categorie_id
                    WHERE d.projet_id=? ORDER BY d.date_modification DESC LIMIT 10""",
@@ -2476,9 +2533,9 @@ elif page == "GED":
             )
             if not recent.empty:
                 st.subheader("Dernières modifications")
-                st.dataframe(recent, use_container_width=True, hide_index=True)
+                nav.selectable(recent,key=f"ged_recent_{pid}",on_pick=nav.open_ged_document)
 
-        with tabs[1]:
+        elif section=="Documents":
             cats = qdf("SELECT id, nom FROM ged_categories WHERE actif=1 ORDER BY ordre, nom")
             cat_map = {r.nom: int(r.id) for r in cats.itertuples()}
             corps = get_corps_metiers()["nom"].tolist()
@@ -2514,10 +2571,15 @@ elif page == "GED":
             )
             if docs.empty:
                 st.info("Aucun document ne correspond aux critères.")
+            else:
+                nav.selectable(docs[["id","titre","categorie","reference","statut","version_courante","date_echeance"]],key=f"ged_docs_{pid}",target="ged_pick")
+                labels={int(d.id):f"{d.titre} (#{d.id})" for d in docs.itertuples()}
+                chosen=nav.choose("Document à consulter",labels,"ged_pick",formatter=labels.get)
+                docs=docs.loc[docs.id==chosen]
             for d in docs.itertuples():
                 icon = "⭐ " if d.favori else ""
                 archive_badge = " — ARCHIVÉ" if d.archive else ""
-                with st.expander(f"{icon}{d.titre} — v{d.version_courante}{archive_badge}"):
+                with st.expander(f"{icon}{d.titre} — v{d.version_courante}{archive_badge}",expanded=True):
                     m1, m2, m3, m4 = st.columns(4)
                     m1.write(f"**Catégorie :** {d.categorie}")
                     m2.write(f"**Statut :** {d.statut}")
@@ -2590,7 +2652,7 @@ elif page == "GED":
                             st.success("Document supprimé.")
                             st.rerun()
 
-        with tabs[2]:
+        elif section=="Ajouter":
             cats = qdf("SELECT id, nom FROM ged_categories WHERE actif=1 ORDER BY ordre, nom")
             cat_map = {r.nom: int(r.id) for r in cats.itertuples()}
             corps = get_corps_metiers()["nom"].tolist()
@@ -2640,7 +2702,7 @@ elif page == "GED":
                         st.success("Document ajouté à la GED.")
                         st.rerun()
 
-        with tabs[3]:
+        elif section=="Échéances":
             deadlines = qdf(
                 """SELECT d.id, d.titre, COALESCE(c.nom,'Sans catégorie') categorie,
                    d.date_echeance, d.statut, d.reference
@@ -2654,12 +2716,12 @@ elif page == "GED":
             else:
                 deadlines["jours_restants"] = (pd.to_datetime(deadlines["date_echeance"]) - pd.Timestamp(date.today())).dt.days
                 deadlines["alerte"] = deadlines["jours_restants"].apply(lambda x: "Échue" if x < 0 else ("Urgent" if x <= 30 else "À surveiller"))
-                st.dataframe(deadlines, use_container_width=True, hide_index=True)
+                nav.selectable(deadlines,key=f"ged_deadlines_{pid}",on_pick=nav.open_ged_document)
 
-        with tabs[4]:
+        elif section=="Catégories":
             st.subheader("Catégories documentaires")
             cats_all = qdf("SELECT * FROM ged_categories ORDER BY ordre, nom")
-            st.dataframe(cats_all, use_container_width=True, hide_index=True)
+            nav.selectable(cats_all,key="ged_categories",target="ged_cat_edit_select")
             c1, c2, c3 = st.columns([2, 2, 1])
             new_name = c1.text_input("Nouvelle catégorie")
             new_desc = c2.text_input("Description")
@@ -2675,12 +2737,13 @@ elif page == "GED":
                     except sqlite3.IntegrityError:
                         st.error("Cette catégorie existe déjà.")
             if not cats_all.empty:
-                selected_cat = st.selectbox("Catégorie à modifier", cats_all["nom"].tolist(), key="ged_cat_edit_select")
-                row = cats_all[cats_all["nom"] == selected_cat].iloc[0]
+                labels={int(r.id):r.nom for r in cats_all.itertuples()}
+                selected_cat = nav.choose("Catégorie à modifier",labels,"ged_cat_edit_select",formatter=labels.get)
+                row = cats_all[cats_all["id"] == selected_cat].iloc[0]
                 e1, e2, e3 = st.columns([2, 2, 1])
-                edit_name = e1.text_input("Nom", row["nom"], key="ged_cat_edit_name")
-                edit_desc = e2.text_input("Description", row["description"] or "", key="ged_cat_edit_desc")
-                edit_order = e3.number_input("Ordre", min_value=0, value=int(row["ordre"] or 0), key="ged_cat_edit_order")
+                edit_name = e1.text_input("Nom", row["nom"], key=f"ged_cat_edit_name_{selected_cat}")
+                edit_desc = e2.text_input("Description", row["description"] or "", key=f"ged_cat_edit_desc_{selected_cat}")
+                edit_order = e3.number_input("Ordre", min_value=0, value=int(row["ordre"] or 0), key=f"ged_cat_edit_order_{selected_cat}")
                 col_a, col_b = st.columns(2)
                 if col_a.button("Enregistrer la catégorie"):
                     try:
@@ -2731,10 +2794,11 @@ elif page == "Comptabilité":
     c3.metric("Dépenses TTC", money(total_ttc))
     c4.metric("Reste à payer", money(total_reste))
 
-    tab_dashboard, tab_expenses, tab_payments, tab_compare, tab_suppliers = st.tabs([
-        "📊 Tableau de bord", "🧾 Achats / dépenses", "💳 Règlements",
+    tab_dashboard, tab_payments, tab_compare, tab_suppliers = st.tabs([
+        "🧾 Achats / dépenses", "💳 Règlements",
         "⚖️ Budget vs réalisé", "🏢 Fournisseurs"
     ])
+    tab_expenses=tab_dashboard
 
     with tab_dashboard:
         expenses = qdf(
@@ -2748,14 +2812,14 @@ elif page == "Comptabilité":
             overdue = expenses[(expenses["statut"] != "Payé") & expenses["date_echeance"].notna() & (expenses["date_echeance"] < date.today().isoformat())]
             if not overdue.empty:
                 st.warning(f"{len(overdue)} échéance(s) dépassée(s), pour {money(overdue['montant_ttc'].sum())} TTC.")
-            st.dataframe(expenses, use_container_width=True, hide_index=True, column_config={
+            nav.selectable(expenses,key=f"expenses_{pid}",target="expense_edit_select",extra={"expense_action":"Modifier / supprimer"},column_config={
                 "montant_ht": st.column_config.NumberColumn("HT", format="%.2f €"),
                 "montant_tva": st.column_config.NumberColumn("TVA", format="%.2f €"),
                 "montant_ttc": st.column_config.NumberColumn("TTC", format="%.2f €"),
             })
 
     with tab_expenses:
-        mode = st.radio("Action", ["Ajouter une dépense", "Modifier / supprimer"], horizontal=True, key="expense_action")
+        mode = st.radio("Action", ["Modifier / supprimer", "Ajouter une dépense"], horizontal=True, key="expense_action",index=0 if not expenses.empty else 1)
         corps_names = get_corps_metiers()["nom"].tolist()
         supplier_df = qdf("SELECT nom FROM fournisseurs WHERE actif=1 ORDER BY nom")
         suppliers = supplier_df["nom"].tolist() if not supplier_df.empty else []
@@ -2799,11 +2863,10 @@ elif page == "Comptabilité":
             if expenses.empty:
                 st.info("Aucune dépense à modifier.")
             else:
-                labels = {f"#{r.id} | {r.date_piece} | {r.fournisseur or '-'} | {r.libelle} | {money(r.montant_ttc)}": int(r.id) for r in expenses.itertuples()}
-                selected = st.selectbox("Dépense", list(labels), key="expense_edit_select")
-                eid = labels[selected]
+                labels = {int(r.id):f"#{r.id} | {r.date_piece} | {r.fournisseur or '-'} | {r.libelle} | {money(r.montant_ttc)}" for r in expenses.itertuples()}
+                eid = nav.choose("Dépense",labels,"expense_edit_select",formatter=labels.get)
                 row = expenses[expenses.id == eid].iloc[0]
-                with st.form("expense_edit"):
+                with st.form(f"expense_edit_{pid}_{eid}"):
                     c1, c2, c3 = st.columns(3)
                     date_piece_v = c1.date_input("Date de la pièce", value=date.fromisoformat(row["date_piece"]))
                     due_value = date.fromisoformat(row["date_echeance"]) if row["date_echeance"] else date.today()
@@ -2845,13 +2908,12 @@ elif page == "Comptabilité":
         if unpaid.empty:
             st.success("Toutes les dépenses sont réglées.")
         else:
-            st.dataframe(unpaid[["id","date_echeance","fournisseur","reference","libelle","montant_ttc","statut"]], use_container_width=True, hide_index=True, column_config={"montant_ttc": st.column_config.NumberColumn("TTC", format="%.2f €")})
-            labels = {f"#{r.id} | {r.fournisseur or '-'} | {r.libelle} | {money(r.montant_ttc)}": int(r.id) for r in unpaid.itertuples()}
-            selected = st.selectbox("Dépense à régler", list(labels), key="payment_select")
-            eid = labels[selected]
+            nav.selectable(unpaid[["id","date_echeance","fournisseur","reference","libelle","montant_ttc","statut"]],key=f"unpaid_{pid}",target="payment_select", column_config={"montant_ttc": st.column_config.NumberColumn("TTC", format="%.2f €")})
+            labels = {int(r.id):f"#{r.id} | {r.fournisseur or '-'} | {r.libelle} | {money(r.montant_ttc)}" for r in unpaid.itertuples()}
+            eid = nav.choose("Dépense à régler",labels,"payment_select",formatter=labels.get)
             c1, c2 = st.columns(2)
-            payment_date = c1.date_input("Date du règlement", value=date.today(), key="payment_date")
-            payment_mode = c2.selectbox("Mode", ["Virement","Carte bancaire","Chèque","Prélèvement","Espèces","Autre"], key="payment_mode")
+            payment_date = c1.date_input("Date du règlement", value=date.today(), key=f"payment_date_{eid}")
+            payment_mode = c2.selectbox("Mode", ["Virement","Carte bancaire","Chèque","Prélèvement","Espèces","Autre"], key=f"payment_mode_{eid}")
             if st.button("Marquer comme payée", type="primary"):
                 exec_sql("UPDATE depenses_reelles SET statut='Payé',date_reglement=?,mode_reglement=? WHERE id=?", (payment_date.isoformat(), payment_mode, eid))
                 st.success("Règlement enregistré.")
@@ -2896,7 +2958,7 @@ elif page == "Comptabilité":
                         st.error("Ce fournisseur existe déjà.")
         suppliers_df = qdf("SELECT * FROM fournisseurs ORDER BY actif DESC,nom")
         if not suppliers_df.empty:
-            st.dataframe(suppliers_df, use_container_width=True, hide_index=True)
+            nav.selectable(suppliers_df,key="accounting_suppliers",target="supplier_edit_pick",extra={"beram_page":"Référentiels","referential_section":"Fournisseurs"})
 
 elif page == "Rapports":
     st.header("Synthèse, rapport PDF et envoi par e-mail")

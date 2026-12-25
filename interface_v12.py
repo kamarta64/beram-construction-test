@@ -23,11 +23,15 @@ LABELS={'Articles':'Catalogue articles','GED':'Documents GED','Stock':'Stock et 
 def navigate(page):
     st.session_state['beram_page']=page
 
+def open_project(pid, page):
+    st.session_state["beram_project"]=pid
+    navigate(page)
+
 def shell(options):
     st.markdown(CSS,unsafe_allow_html=True)
     st.session_state.setdefault('beram_page','Tableau de bord')
     with st.sidebar:
-        st.markdown('<div class="beram-brand">BERAM</div><div class="beram-sub">CONSTRUCTION · V15.1</div>',unsafe_allow_html=True)
+        st.markdown('<div class="beram-brand">BERAM</div><div class="beram-sub">CONSTRUCTION · V15.2</div>',unsafe_allow_html=True)
         ids=list(options.values()); labels={v:k for k,v in options.items()}
         if st.session_state.get('beram_project') not in ids: st.session_state['beram_project']=ids[0] if ids else None
         if ids: st.selectbox('Projet actif',ids,format_func=lambda i:labels[i],key='beram_project')
