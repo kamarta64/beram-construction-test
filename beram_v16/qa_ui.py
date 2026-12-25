@@ -11,8 +11,10 @@ def check(label,action):
     try:
         action()
         assert not at.exception, '; '.join(x.message for x in at.exception)
+        assert not any("Connexion au schéma" in x.value or "configuration du stockage" in x.value.lower() for x in at.error), "Initialisation Supabase impossible"
         results.append((label,'OK',''))
     except Exception as e:results.append((label,'ÉCHEC',str(e)[:250]))
+    print('BERAM_QA_STEP:'+json.dumps(results[-1],ensure_ascii=False),flush=True)
 
 at=AppTest.from_file(str(ROOT/'app.py'),default_timeout=90)
 at.secrets['postgres']=p['postgres']

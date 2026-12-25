@@ -5,6 +5,10 @@ from pathlib import Path
 import math
 import re
 import sqlite3
+import threading
+
+_POOLS={}
+_POOL_LOCK=threading.Lock()
 
 # Tables with automatically generated integer IDs (all other inserts lack RETURNING).
 IDENTITY = frozenset('articles article_fournisseurs projets lignes ouvrages ouvrage_composants corps_metiers article_fiches devis_externes devis_pieces depenses_reelles fournisseurs ged_categories ged_documents ged_versions stock_articles stock_mouvements stock_inventaires stock_inventaire_lignes article_categories article_photos article_liens tarifs_historique ref_emplacements article_generiques rapprochements_produits'.split())
@@ -103,7 +107,7 @@ class Cursor:
 
 class PGConnection:
     is_postgres=True
-    def __init__(self, raw,schema):self.raw=raw;self.schema=schema;self.total_changes=0;self._locked=False
+    def __init__(self, raw,schema,pool=None):self.raw=raw;self.schema=schema;self.total_changes=0;self._locked=False;self._pool=pool;self._closed=False
     def lock(self):
         if not self._locked:
             self.raw.execute("SELECT pg_advisory_xact_lock(hashtext(%s))",(self.schema+"_write",))
@@ -113,7 +117,16 @@ class PGConnection:
     def executemany(self,q,params):return self.cursor().executemany(q,params)
     def commit(self):self.raw.commit();self._locked=False
     def rollback(self):self.raw.rollback();self._locked=False
-    def close(self):self.raw.close()
+    def close(self):
+        if self._closed:return
+        self._closed=True
+        if self._pool:
+            try:self.raw.rollback()
+            finally:self._pool.putconn(self.raw)
+        else:self.raw.close()
+    def __del__(self):
+        try:self.close()
+        except Exception:pass
     def __enter__(self):return self
     def __exit__(self, typ, val, tb):
         try:
@@ -122,7 +135,7 @@ class PGConnection:
         finally:self.close()
 
 def pg_connect(config):
-    import psycopg
+    from psycopg_pool import ConnectionPool
     # Fixed private schema, and an explicitly restricted server role. No implicit SQLite fallback.
     schema=config.get('schema','beram_v16_test')
     if schema not in ('beram_v16_test','beram_v16_qa'):raise ValueError('Schéma BERAM de test attendu.')
@@ -130,15 +143,21 @@ def pg_connect(config):
     if user.split('.')[0]!='beram_test_app':raise ValueError('Utilisez le compte serveur dédié beram_test_app.')
     kwargs=dict(host=config['host'],port=int(config.get('port',5432)),dbname='postgres',user=user,password=config['password'],sslmode=config.get('sslmode','require'),connect_timeout=10)
     if config.get('sslrootcert'):kwargs['sslrootcert']=config['sslrootcert']
-    raw=psycopg.connect(**kwargs)
-    raw.execute("SET search_path TO "+schema+", pg_catalog")
-    raw.execute("SET statement_timeout TO 30000")
-    raw.execute("SET idle_in_transaction_session_timeout TO 30000")
-    # Explicit checks prevent operation on an unintended database or role.
-    ident=raw.execute("SELECT current_user, current_schema()").fetchone()
-    if ident!=('beram_test_app',schema):raw.close();raise ValueError('Connexion ou schéma inattendu.')
-    raw.commit()
-    return PGConnection(raw,schema)
+    def configure(raw):
+        raw.execute("SET search_path TO "+schema+", pg_catalog")
+        raw.execute("SET statement_timeout TO 30000")
+        raw.execute("SET idle_in_transaction_session_timeout TO 30000")
+        ident=raw.execute("SELECT current_user, current_schema()").fetchone()
+        if ident!=('beram_test_app',schema):raise ValueError('Connexion ou schéma inattendu.')
+        raw.commit()
+    # A small session pool avoids repeated TLS handshakes; separate pools by schema and credentials.
+    key=(schema,tuple(sorted(kwargs.items())))
+    with _POOL_LOCK:
+        pool=_POOLS.get(key)
+        if pool is None:
+            pool=ConnectionPool(kwargs=kwargs,configure=configure,check=ConnectionPool.check_connection,min_size=0,max_size=5,timeout=25,max_idle=90,max_lifetime=900,open=True,name='beram-'+schema)
+            _POOLS[key]=pool
+    return PGConnection(pool.getconn(),schema,pool)
 
 def sqlite_connect(path):
     con=sqlite3.connect(path,check_same_thread=False);con.row_factory=sqlite3.Row;con.execute('PRAGMA foreign_keys=ON');return con

@@ -66,15 +66,17 @@ def seed(factory):
         c.execute('INSERT INTO stock_inventaire_lignes(inventaire_id,article_stock_id,quantite_theorique,quantite_comptee) VALUES(?,?,10,9)',(inv,stock[0]));ids['inv']=inv
     return ids
 
-def run_business(ns, config, storage=None):
+def run_business(ns, config, storage=None, progress=None):
     factory=qa_factory(config);results=[];keys=[];token=uuid.uuid4().hex;today=date.today().isoformat()
     def run(label,fn):
         try:fn();results.append((label,'OK',''))
-        except Exception as e:results.append((label,'ÉCHEC',str(e)[:250]));
+        except Exception as e:results.append((label,'ÉCHEC',str(e)[:250]))
+        if progress:progress(list(results))
     clean_qa(factory)
     store=FileStore(Path(ns['BASE_DIR']),factory,True,storage)
     try:
         ids=seed(factory);results.append(('Création du jeu fictif : catalogue, offres, projets, ouvrages, stock, GED','OK',''))
+        if progress:progress(list(results))
         a=ids['aids'][0];p=ids['projects'][0];g=ids['gids'][0];oid=ids['works'][1]
         def q(query,params=()):
             with factory() as c:return database.query_df(query,params,c)
@@ -147,17 +149,64 @@ def run_business(ns, config, storage=None):
             fresh=FileStore(Path(ns['BASE_DIR']),factory,True,storage)
             for k in keys:assert fresh.get(k)==pdf
         run('Pièces jointes : fiche, devis, GED versions, justificatif comptable et stock — '+store.mode,docs)
+        funcs=dict(ns)
+        for n,f in ns.items():
+            if isinstance(f,types.FunctionType) and f.__globals__ is ns:funcs[n]=types.FunctionType(f.__code__,funcs,n,f.__defaults__,f.__closure__)
+        funcs.update(qdf=q,db=factory,FILESTORE=store)
         def reports():
             import pypdf,openpyxl,docx
-            funcs=dict(ns)
-            for n,f in ns.items():
-                if isinstance(f,types.FunctionType) and f.__globals__ is ns:funcs[n]=types.FunctionType(f.__code__,funcs,n,f.__defaults__,f.__closure__)
-            funcs.update(qdf=q,db=factory,FILESTORE=store)
             plain=funcs['generate_pdf'](p,False,False);full=funcs['generate_pdf'](p,True,True)
             assert len(pypdf.PdfReader(BytesIO(full)).pages)>len(pypdf.PdfReader(BytesIO(plain)).pages)
             assert 'Synthèse' in openpyxl.load_workbook(BytesIO(funcs['generate_excel_report'](p))).sheetnames
             assert len(docx.Document(BytesIO(funcs['generate_docx_report'](p))).paragraphs)>3
         run('Rapports : PDF synthèse/détail, annexes, Excel et Word',reports)
+        def imports():
+            import pandas as pd
+            x=BytesIO()
+            with pd.ExcelWriter(x,engine='openpyxl') as w:
+                pd.DataFrame([{'Famille article':'Terrassement','Article':'QA V16 Import article','Designation':'Fictif','Référence':'QA-IMPORT-1','Fournisseur':'QA V16 Fournisseur A','Prix Unitaire':12,'Unité':'U'}]).to_excel(w,sheet_name='BDDArticles',index=False,startrow=1)
+            x.seek(0)
+            csv=BytesIO('Désignation;Catégorie;Référence;Emplacement;Unité;Stock minimal;Stock initial\nQA V16 Import brique;Matériaux;QA-MAT;QA V16 Dépôt A;U;1;3\nQA V16 Import perceuse;Outils;QA-OUT;QA V16 Dépôt A;U;0;1\n'.encode('cp1252'))
+            with factory() as c:
+                assert funcs['importer_excel'](c,x)==1
+                refs.init(c);v15.init(c)
+                imported=c.execute("SELECT id,generique_id FROM articles WHERE article='QA V16 Import article'").fetchone();assert imported and imported[1]
+                assert c.execute('SELECT MIN(prix_unitaire) FROM v15_offres WHERE produit_id=? AND eligible=1',(imported[0],)).fetchone()[0]==12
+                assert funcs['import_stock_csv'](c,csv)==2
+                assert funcs['import_stock_csv'](c,csv)==0
+                assert c.execute("SELECT type_stock FROM stock_articles WHERE reference='QA-OUT'").fetchone()[0]=='OUTILLAGE'
+        run('Imports : articles Excel, génération générique/offre, stock CSV et dédoublonnage',imports)
+        def media():
+            from PIL import Image
+            out=BytesIO();Image.new('RGB',(16,16),(40,110,80)).save(out,format='PNG');img=out.getvalue();k=f'pieces_jointes/qa/{token}_photo.png';keys.append(k)
+            store.put(k,img,'image/png')
+            with factory() as c:
+                c.execute('INSERT INTO article_photos(article_id,chemin,principal) VALUES(?,?,1)',(a,k))
+                c.execute('INSERT INTO article_liens(article_id,titre,url) VALUES(?,?,?)',(a,'Fiche fictive','https://example.invalid/qa'))
+                assert c.execute('SELECT chemin FROM article_photos WHERE article_id=?',(a,)).fetchone()[0]==k
+            assert store.get(k)==img
+            copy=store.copy(k,'pieces_jointes/qa');keys.append(copy);assert store.get(copy)==img
+        run('Catalogue enrichi : photo, lien externe, copie de la pièce jointe',media)
+        def smtp_mock():
+            captured={}
+            class FakeSMTP:
+                def __init__(self,*args,**kwargs):pass
+                def __enter__(self):return self
+                def __exit__(self,*args):pass
+                def ehlo(self):pass
+                def starttls(self,**kwargs):captured['tls']=True
+                def login(self,*args):captured['login']=True
+                def send_message(self,msg):captured['message']=msg
+            settings={'smtp_host':'smtp.example.invalid','smtp_username':'qa@example.invalid','smtp_password':'fictif','smtp_sender':'qa@example.invalid','smtp_security':'STARTTLS'}
+            previous=(funcs['get_setting'],funcs['smtplib'])
+            try:
+                funcs['get_setting']=lambda k,default='':settings.get(k,default)
+                funcs['smtplib']=types.SimpleNamespace(SMTP=FakeSMTP,SMTP_SSL=FakeSMTP)
+                funcs['send_report_email']('dest@example.invalid','QA','Test fictif',pdf,'rapport.pdf')
+                assert captured['tls'] and captured['login']
+                assert next(captured['message'].iter_attachments()).get_payload(decode=True)==pdf
+            finally:funcs['get_setting'],funcs['smtplib']=previous
+        run('Courriel : construction du message, TLS et PDF joint (SMTP simulé)',smtp_mock)
         def persist():
             with factory() as c:assert c.execute('SELECT nom FROM projets WHERE id=?',(p,)).fetchone()[0]=='QA V16 Projet A'
         run('Persistance des données après fermeture et nouvelle connexion',persist)
@@ -165,7 +214,11 @@ def run_business(ns, config, storage=None):
         def nav():
             import json,subprocess,sys
             payload=json.dumps({'postgres':{**config,'schema':QA_SCHEMA},'storage':storage,'project_id':p})
-            cp=subprocess.run([sys.executable,str(Path(ns['BASE_DIR'])/'qa_ui.py')],input=payload,text=True,capture_output=True,timeout=420)
+            try:cp=subprocess.run([sys.executable,str(Path(ns['BASE_DIR'])/'qa_ui.py')],input=payload,text=True,capture_output=True,timeout=420)
+            except subprocess.TimeoutExpired as e:
+                partial=e.stdout.decode('utf-8','replace') if isinstance(e.stdout,bytes) else (e.stdout or '')
+                results.extend(json.loads(x.removeprefix('BERAM_QA_STEP:')) for x in partial.splitlines() if x.startswith('BERAM_QA_STEP:'))
+                raise RuntimeError('Délai de recette UI dépassé ; contrôles partiels conservés.')
             line=next((x for x in reversed(cp.stdout.splitlines()) if x.startswith('BERAM_QA_JSON:')),None)
             if not line:raise RuntimeError('Le processus de recette UI n’a pas donné de résultat exploitable.')
             results.extend(json.loads(line.removeprefix('BERAM_QA_JSON:')))

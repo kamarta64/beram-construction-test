@@ -14,6 +14,7 @@ from file_store_v16 import FileStore
 import base64
 import mimetypes
 import smtplib
+import ssl
 import sqlite3
 import shutil
 import uuid
@@ -877,7 +878,7 @@ def send_report_email(recipient, subject, body, pdf_bytes, filename):
 
     if CLOUD and security not in ("SSL/TLS","STARTTLS"):raise ValueError("Transport SMTP sécurisé obligatoire.")
     if security == "SSL/TLS":
-        with smtplib.SMTP_SSL(host, port, timeout=30) as server:
+        with smtplib.SMTP_SSL(host, port, timeout=30, context=ssl.create_default_context()) as server:
             if username:
                 server.login(username, password)
             server.send_message(msg)
@@ -885,7 +886,7 @@ def send_report_email(recipient, subject, body, pdf_bytes, filename):
         with smtplib.SMTP(host, port, timeout=30) as server:
             server.ehlo()
             if security == "STARTTLS":
-                server.starttls()
+                server.starttls(context=ssl.create_default_context())
                 server.ehlo()
             if username:
                 server.login(username, password)
@@ -1059,7 +1060,7 @@ if page == "Tableau de bord":
         left,right=st.columns(2)
         with left:
             st.subheader('Budget et réalisé par métier')
-            real=qdf('SELECT corps_metier,SUM(montant_ht) AS Réalisé FROM depenses_reelles WHERE projet_id=? GROUP BY corps_metier',(pid,))
+            real=qdf('SELECT corps_metier,SUM(montant_ht) AS "Réalisé" FROM depenses_reelles WHERE projet_id=? GROUP BY corps_metier',(pid,))
             chart=synthese.rename(columns={'total_ht':'Budget'}).merge(real,on='corps_metier',how='outer').fillna(0)
             if not chart.empty: st.bar_chart(chart.set_index('corps_metier'))
             else: st.info('Aucun montant enregistré.')
@@ -3036,11 +3037,17 @@ elif page == "Tests V16":
     if not CLOUD: st.warning("Connectez Supabase pour lancer la recette PostgreSQL.")
     elif st.button("Lancer la recette complète", key="run_v16_qa",type="primary"):
         import qa_v16
+        live_progress=st.empty()
+        def update_qa(results):
+            st.session_state["v16_qa_results"]=results
+            live_progress.info(f"{len(results)} contrôles enregistrés — dernier : {results[-1][0]} ({results[-1][1]})")
         with st.spinner("Tests métier et interfaces en cours — plusieurs minutes possibles…"):
-            try: st.session_state["v16_qa_results"]=qa_v16.run_business(globals(),PG_CONFIG,section_secrets('storage'))
+            try: st.session_state["v16_qa_results"]=qa_v16.run_business(globals(),PG_CONFIG,section_secrets('storage'),update_qa)
             except Exception as exc: st.error("Recette interrompue : "+str(exc)[:250])
     if st.session_state.get("v16_qa_results"):
         data=pd.DataFrame(st.session_state["v16_qa_results"],columns=["Contrôle","Résultat","Observation"])
         st.metric("Contrôles réussis",f"{sum(data.Résultat=='OK')}/{len(data)}")
         st.dataframe(data,use_container_width=True,hide_index=True)
+        for label,status,observation in st.session_state["v16_qa_results"]:
+            if status!="OK":st.error(label+" : "+observation)
         st.download_button("Rapport de recette CSV",data.to_csv(index=False,sep=';').encode('utf-8-sig'),file_name="recette_beram_v16.csv")
