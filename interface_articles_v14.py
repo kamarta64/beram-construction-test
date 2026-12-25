@@ -4,6 +4,7 @@ import pandas as pd
 import catalogue_v11 as cv11
 import referentiels_v14 as refs
 import catalogue_v15 as v15
+import navigation_tables as nav
 
 from filtres_catalogue import chain_select, assignment_picker, filter_controls, tree_nodes, add_paths, filter_branch, match_text, GEN_FIELDS, select_value, clear_prefix
 
@@ -43,6 +44,8 @@ def article_form(db,qdf,paths,corps_names, prefix, row=None, default_corps=None,
         gcurrent=generics.loc[generics.id==current_gid].iloc[0]
         glabel[current_gid]=f"{gcurrent.nom} · {gcurrent.code} (générique actuel, hors filtres)"
     st.caption(f"{len(found)} générique(s) correspondant aux filtres")
+    with st.expander("Choisir un générique dans le tableau"):
+        nav.selectable(found[["code","nom","Chemin","corps_metier"]],key=key+"_generics",ids=found.id.tolist(),target=key+"_generic")
     options=[None]+list(glabel)
     gid=select_value("Article générique *",options,key+'_generic',default=current_gid,
             formatter=lambda i:"＋ Créer un nouveau générique" if i is None else glabel[i])

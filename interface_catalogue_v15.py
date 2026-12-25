@@ -5,6 +5,7 @@ import streamlit as st
 import pandas as pd
 import catalogue_v15 as v15
 import catalogue_v11 as cv11
+import navigation_tables as nav
 from filtres_catalogue import (assignment_picker, filter_controls, tree_nodes, filtered_catalogue,
     supplier_text, search_tokens, select_value, clear_prefix)
 
@@ -27,7 +28,7 @@ def catalogue_filters(qdf,paths,trades,products):
     return shown,filtered
 
 def generic_screen(db,qdf,paths,trades,shown,products_shown):
-    st.dataframe(shown[['code','nom','Chemin','corps_metier','nb_produits','actifs']],hide_index=True,use_container_width=True,
+    nav.selectable(shown[['code','nom','Chemin','corps_metier','nb_produits','actifs']],key='generics',ids=shown.id.tolist(),target='gen_pick15',extra={'gen_action15':'Consulter / modifier'},
         column_config={'code':'Code générique','nom':'Désignation','Chemin':st.column_config.TextColumn('Catégorie / Sous-catégories',width='large'),'corps_metier':'Corps de métier','nb_produits':'Produits','actifs':'Actifs'})
     action=st.radio('Gérer les articles génériques',['Consulter / modifier','Créer'],horizontal=True,key='gen_action15')
     labels={int(r.id):f"{r.code} · {r.nom} · {r.Chemin}" for r in shown.itertuples()}
@@ -41,11 +42,14 @@ def generic_screen(db,qdf,paths,trades,shown,products_shown):
         variants=qdf("""SELECT id,reference_interne,article,marque,modele,reference_fabricant,dimensions,unite,actif,produit_canonique_id
             FROM articles WHERE generique_id=? ORDER BY actif DESC,id""",(gid,))
         filtered_variants=variants.loc[variants.id.isin(products_shown.id)]
+        all_variants=False
         if len(filtered_variants)<len(variants):
             all_variants=st.checkbox('Afficher aussi les variantes hors recherche de ce générique',key=f'gen_all_variants_{gid}')
             if all_variants: filtered_variants=variants
         st.caption(f'{len(filtered_variants)} / {len(variants)} variantes rattachées')
-        st.dataframe(filtered_variants.drop(columns='id'),hide_index=True,use_container_width=True)
+        editable=set(filtered_variants.loc[filtered_variants.produit_canonique_id.isna(),'id'].tolist())
+        nav.selectable(filtered_variants.drop(columns='id'),key=f'generic_variants_{gid}',ids=filtered_variants.id.tolist(),on_pick=lambda aid: nav.select_product(aid,editable,reset_filters=all_variants,show_inactive=True))
+        st.subheader('Fiche générique : '+str(row.nom))
         name=st.text_input('Désignation générique *',row.nom,key=f'gen_name_{gid}')
         corps=list(dict.fromkeys(trades+[row.corps_metier]))
         trade=st.selectbox('Corps de métier',corps,index=corps.index(row.corps_metier),key=f'gen_trade_{gid}')
@@ -100,7 +104,7 @@ def quality_screen(db,qdf,paths):
     c[0].metric('Produits actifs',len(active)); c[1].metric('Sans tarif valable',int(masks['Tarif manquant / invalide'].sum())); c[2].metric('Classement à affiner',int(masks['Classement à affiner'].sum()))
     issue=st.selectbox('Contrôle',list(masks),key='qc_issue15')
     flagged=active.loc[masks[issue],['id','generique','reference_interne','article','marque','reference_fabricant','Catégorie','dimensions','unite','tarifs']].copy()
-    st.dataframe(flagged,hide_index=True,use_container_width=True)
+    nav.selectable(flagged,key="quality_issues",on_pick=lambda aid: nav.select_product(aid,set(active.id.tolist()),reset_filters=True))
     st.download_button('Exporter les anomalies CSV',flagged.to_csv(index=False,sep=';').encode('utf-8-sig'),file_name='controle_catalogue.csv',mime='text/csv',key='qc_csv15')
     st.divider()
     st.markdown('**Rapprocher des fiches d’un produit strictement identique**')
@@ -112,11 +116,11 @@ def quality_screen(db,qdf,paths):
         gid=st.selectbox('Générique avec plusieurs produits',gids,format_func=lambda i:f'{names[i]} ({group_counts[i]})',key='qc_group15')
         candidates=active[active.generique_id==gid]
         compare=qdf('SELECT article_id,fournisseur,reference_fournisseur,designation_fournisseur,prix_unitaire FROM article_fournisseurs WHERE article_id IN ('+','.join('?'*len(candidates))+') ORDER BY article_id',tuple(int(i) for i in candidates.id))
-        st.dataframe(candidates[['id','reference_interne','article','marque','modele','reference_fabricant','reference_historique','designation','dimensions','unite','utilisations','stocks']],hide_index=True,use_container_width=True)
+        nav.selectable(candidates[['id','reference_interne','article','marque','modele','reference_fabricant','reference_historique','designation','dimensions','unite','utilisations','stocks']],key=f'quality_candidates_{gid}',target=f'qc_target_{gid}')
         st.dataframe(compare,hide_index=True,use_container_width=True)
         labels={int(r.id):f'#{r.id} · {r.reference_interne} · {r.article} · {safe(r.dimensions)} · {safe(r.designation)}' for r in candidates.itertuples()}
         ids=list(labels)
-        target=st.selectbox('Produit de référence à conserver',ids,format_func=labels.get,key=f'qc_target_{gid}')
+        target=nav.choose('Produit de référence à conserver',ids,f'qc_target_{gid}',formatter=labels.get)
         others=[i for i in ids if i!=target]
         source=st.selectbox('Fiche à rapprocher',others,format_func=labels.get,key=f'qc_source_{gid}_{target}')
         s=candidates.loc[candidates.id==source].iloc[0]; t=candidates.loc[candidates.id==target].iloc[0]
@@ -133,9 +137,9 @@ def quality_screen(db,qdf,paths):
     merged=rows[rows.produit_canonique_id.notna()]
     if not merged.empty:
         st.markdown('**Rapprochements existants**')
-        st.dataframe(merged[['id','reference_interne','article','produit_canonique_id','utilisations','stocks']],hide_index=True)
+        nav.selectable(merged[['id','reference_interne','article','produit_canonique_id','utilisations','stocks']],key='merged',target='qc_undo15')
         labels={int(r.id):f'#{r.id} {r.article} → #{int(r.produit_canonique_id)}' for r in merged.itertuples()}
-        source=st.selectbox('Annuler le rapprochement de',list(labels),format_func=labels.get,key='qc_undo15')
+        source=nav.choose('Annuler le rapprochement de',labels,'qc_undo15',formatter=labels.get)
         if st.button('Rétablir la fiche séparée',key='qc_undo_btn15'):
             with db() as con: v15.unmerge_product(con,source)
             st.session_state['stock_notice']='Fiche réactivée et offres séparées.'; st.rerun()
@@ -148,7 +152,7 @@ def quality_screen(db,qdf,paths):
         tab=pd.DataFrame(probable)
         st.dataframe(tab[['id','article_id','fournisseur','reference_fournisseur','designation_fournisseur']],hide_index=True,use_container_width=True)
         labels={r['id']:f"#{r['id']} · {r['fournisseur']} · {r['designation_fournisseur']}" for r in probable}
-        oid=st.selectbox('Offre à corriger',list(labels),format_func=labels.get,key='qc_invert15')
+        oid=nav.choose('Offre à corriger',labels,'qc_invert15',formatter=labels.get)
         if st.button('Intervertir référence et désignation de cette offre',key='qc_invert_btn15'):
             try:
                 with db() as con: v15.correct_offer_reference(con,oid)

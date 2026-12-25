@@ -1,4 +1,4 @@
-# BERAM Construction — V15.1
+# BERAM Construction — V15.2
 
 Cette version fait évoluer la base articles et le module stock.
 
@@ -93,6 +93,24 @@ Fermez l'ancien Streamlit (Ctrl+C), sauvegardez chiffrage.db et pieces_jointes, 
 
 ### Vérifications réalisées
 Streamlit 1.68 : démarrage, navigation (articles, catégories, référentiels, ouvrages, stock, chiffrage, GED, comptabilité, rapports), création en cascade d'un générique/produit/tarif, modification, création rapide dans le chiffrage, refus d'un prix manquant et saisie d'un tarif manuel. Migration d'une base générée avec la V14, enrichie de données de test : conservation à l'identique des anciennes colonnes et identifiants, des lignes budgétaires, offres, composants, stocks, mouvements, fiches et projets ; sauvegarde préalable vérifiée. Rapprochement de deux fiches, comparaison des offres, désactivation fournisseur, annulation du rapprochement, blocage des conditionnements incompatibles, duplication inactive, répétition de migration et contrôle des clés étrangères. Ces essais utilisent des bases isolées, et non les données de votre PC Windows.
+
+
+## V15.2 — Navigation interactive dans les tableaux
+
+- Cliquez sur une ligne (ou son sélecteur à gauche) pour afficher sa fiche de consultation ou de gestion, sans devoir la retrouver dans la liste déroulante. Les listes déroulantes restent disponibles comme mode de sélection alternatif.
+- Catalogue : génériques, variantes, fiches produit, offres fournisseurs, documents techniques et catalogue enrichi ; raccourcis vers la fiche produit depuis les variantes et contrôles qualité.
+- Projets : gestion sous la liste, sélection du projet actif et accès au chiffrage.
+- Ouvrages : fiche, composition et modification des composants ; chiffrage : sélection de la ligne ou du groupe d’ouvrage, avec formulaire sous les tableaux par pièce.
+- Stock : matériaux, outillage, alertes, emplacements, mouvements, inventaires ; sélection vers la fiche et ses justificatifs si disponibles.
+- GED : liste des documents, versions et consultation du document choisi ; accès direct depuis les échéances et dernières modifications.
+- Comptabilité : dépenses, règlements et fournisseurs ; référentiels, catégories, corps de métier et emplacements.
+- Les tableaux de synthèse, historiques tarifaires, exports, comparaisons et éditeurs de données sans fiche à ouvrir restent en lecture seule ou conservent leur mode d’édition.
+
+Aucun changement du schéma de base de données. Le clic seul ne modifie, ne règle ni ne supprime aucune donnée : il sélectionne l’identifiant stable de la ligne. Les boutons d’enregistrement existants restent nécessaires. Les tableaux changent d’identité lorsque les identifiants visibles ou leur ordre changent, afin d’éviter la sélection d’une mauvaise fiche après filtrage.
+
+**Tests** : `python tests/test_navigation.py` (Streamlit AppTest, base SQLite temporaire ; aucun accès à la base de production). Les tests couvrent les clics simulés via le protocole de sélection Streamlit et les écrans. La validation visuelle dans le navigateur et le déploiement Streamlit Cloud restent à effectuer.
+
+**Cloud** : avant de fusionner la branche sur `main`, exporter/sauvegarder les données et les pièces jointes de l’environnement déployé. Le stockage SQLite et les fichiers locaux de Streamlit Community Cloud ne sont pas garantis en cas de redéploiement. Aucun fichier de données n’est modifié par cette mise à jour.
 
 ## V15.1 — Classement des génériques et filtres du catalogue
 
