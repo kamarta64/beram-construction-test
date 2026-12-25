@@ -138,17 +138,20 @@ def pg_connect(config):
     from psycopg_pool import ConnectionPool
     # Fixed private schema, and an explicitly restricted server role. No implicit SQLite fallback.
     schema=config.get('schema','beram_v16_test')
-    if schema not in ('beram_v16_test','beram_v16_qa'):raise ValueError('Schéma BERAM de test attendu.')
+    expected={'beram_v16_test':'beram_test_app','beram_v16_qa':'beram_test_app','beram_v16_reprise':'beram_prod_app'}.get(schema)
+    if expected is None:raise ValueError('Schéma BERAM inconnu.')
     user=config['user']
-    if user.split('.')[0]!='beram_test_app':raise ValueError('Utilisez le compte serveur dédié beram_test_app.')
+    if user.split('.')[0]!=expected:raise ValueError('Compte serveur dédié requis.')
+    if schema=='beram_v16_reprise' and config.get('sslmode')!='verify-full':raise ValueError('TLS verify-full requis en production.')
     kwargs=dict(host=config['host'],port=int(config.get('port',5432)),dbname='postgres',user=user,password=config['password'],sslmode=config.get('sslmode','require'),connect_timeout=10)
     if config.get('sslrootcert'):kwargs['sslrootcert']=config['sslrootcert']
+    elif schema=='beram_v16_reprise':kwargs['sslrootcert']='system'
     def configure(raw):
         raw.execute("SET search_path TO "+schema+", pg_catalog")
         raw.execute("SET statement_timeout TO 30000")
         raw.execute("SET idle_in_transaction_session_timeout TO 30000")
         ident=raw.execute("SELECT current_user, current_schema()").fetchone()
-        if ident!=('beram_test_app',schema):raise ValueError('Connexion ou schéma inattendu.')
+        if ident!=(expected,schema):raise ValueError('Connexion ou schéma inattendu.')
         raw.commit()
     # A small session pool avoids repeated TLS handshakes; separate pools by schema and credentials.
     key=(schema,tuple(sorted(kwargs.items())))

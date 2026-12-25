@@ -5,6 +5,7 @@ from pathlib import Path, PurePosixPath
 from hashlib import sha256
 import mimetypes
 import uuid
+import os
 from io import BytesIO
 
 MAX_BYTES=25*1024*1024
@@ -16,17 +17,17 @@ def clean_key(path):
 
 class FileStore:
     def __init__(self, base, db_factory, cloud=False, s3=None):
-        self.base=Path(base).resolve(); self.db=db_factory; self.cloud=cloud; self.s3=None; self.bucket=None
+        self.base=Path(base).resolve(); self.db=db_factory; self.cloud=cloud; self.s3=None; self.bucket=None; self.production=os.environ.get('BERAM_PRODUCTION')=='1'
         if s3:
             import boto3
             from botocore.config import Config
             endpoint=s3['endpoint']
             if not endpoint.startswith('https://'):raise ValueError('Endpoint Storage HTTPS requis.')
             self.bucket=s3['bucket']
-            if self.bucket!='beram-documents-test':raise ValueError('Le pilote utilise uniquement beram-documents-test.')
+            if self.bucket!=('beram-documents' if self.production else 'beram-documents-test'):raise ValueError('Bucket dédié à cet environnement obligatoire.')
             self.s3=boto3.client('s3',endpoint_url=endpoint,region_name=s3['region'],aws_access_key_id=s3['access_key_id'],aws_secret_access_key=s3['secret_access_key'],config=Config(signature_version='s3v4',s3={'addressing_style':'path'},connect_timeout=10,read_timeout=30,retries={'max_attempts':2}))
     @property
-    def mode(self):return 'Supabase Storage privé' if self.s3 else ('PostgreSQL privé (test)' if self.cloud else 'Dossier local')
+    def mode(self):return 'Supabase Storage privé' if self.s3 else (('PostgreSQL privé' if self.production else 'PostgreSQL privé (test)') if self.cloud else 'Dossier local')
     def local(self,key):
         p=(self.base/clean_key(key)).resolve()
         if self.base not in p.parents:raise ValueError('Chemin hors application.')

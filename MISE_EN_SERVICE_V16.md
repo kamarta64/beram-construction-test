@@ -1,0 +1,9 @@
+# V16 - candidat de production, non déployé
+
+La reprise du fichier SQLite versionné dans GitHub a été exécutée dans le schéma `beram_v16_reprise`, interdit au compte pilote et aux rôles Supabase publics. Les 34 tables source et 1099 enregistrements (marqueur V16 inclus) ont été contrôlés ; deux projets, total de chiffrage 35 000 € HT. La version GED 1 conserve sa référence, mais le PDF source `Copie simple.pdf` est introuvable dans GitHub et dans l'ancienne GED. Ne pas considérer la reprise comme complète avant de restaurer le PDF ou d'obtenir l'accord explicite de l'utilisateur sur son absence.
+
+Le compte dédié `beram_prod_app` doit être autorisé et provisionné avant activation. Il ne doit avoir aucun accès au schéma QA, ni un rôle administrateur. Le compte pilote public ne doit jamais obtenir d'autorisation sur la reprise.
+
+Le point d'entrée de production prévu est `app.py`, dans l'application Streamlit privée existante. Il refuse le mode SQLite et refuse tout schéma autre que `beram_v16_reprise`, tout compte autre que `beram_prod_app`, et toute connexion sans `sslmode=verify-full`. Ne pas modifier la branche `main` avant contrôle de l'absence de nouvelles saisies depuis la sauvegarde, restauration documentaire, configuration privée, validation du compte et vérification de la connexion.
+
+Secrets Streamlit (ne jamais commiter un mot de passe) : section `[postgres]` avec host du session pooler, port 5432, user du compte dédié, password, schema `beram_v16_reprise`, sslmode `verify-full` ; certificat racine si nécessaire (système par défaut). Le stockage binaire PostgreSQL privé reste disponible. Le bucket privé de production `beram-documents` et les secrets `[storage]` peuvent être configurés pour le volume GED ; ne pas réutiliser les identifiants du pilote. Vérifier également l'envoi SMTP réel avec un destinataire de test autorisé et les sauvegardes.

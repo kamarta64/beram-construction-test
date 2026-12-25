@@ -66,7 +66,8 @@ DEFAULT_CORPS_METIERS = [
 ]
 UNITES = ["U", "PC", "m", "ml", "m²", "m³", "kg", "t", "h", "forfait", "lot"]
 
-st.set_page_config(page_title="BERAM Construction — V16 TEST", page_icon="🏗️", layout="wide")
+PRODUCTION=os.environ.get("BERAM_PRODUCTION")=="1"
+st.set_page_config(page_title="BERAM Construction — V16" if PRODUCTION else "BERAM Construction — V16 TEST", page_icon="🏗️", layout="wide")
 
 
 def section_secrets(name):
@@ -75,6 +76,9 @@ def section_secrets(name):
 
 PG_CONFIG=section_secrets('postgres')
 CLOUD=PG_CONFIG is not None
+if PRODUCTION:
+    if not CLOUD or PG_CONFIG.get('schema')!='beram_v16_reprise' or str(PG_CONFIG.get('user','')).split('.')[0]!='beram_prod_app' or PG_CONFIG.get('sslmode')!='verify-full':
+        st.error('Accès de production non configuré : compte dédié, schéma privé et TLS verify-full obligatoires.');st.stop()
 if os.environ.get('BERAM_REQUIRE_SUPABASE')=='1' and not CLOUD:
     st.error('Connexion Supabase obligatoire. Configurez les Secrets Streamlit.'); st.stop()
 
@@ -1046,7 +1050,7 @@ else:
 available_units = qdf("SELECT nom FROM ref_unites ORDER BY nom").nom.tolist()
 UNITES = [u for u in UNITES if u in available_units] + [u for u in available_units if u not in UNITES]
 page = ui.shell(project_options())
-if CLOUD: st.sidebar.info("V16 TEST · PostgreSQL · "+FILESTORE.mode)
+if CLOUD: st.sidebar.info(("V16 · PostgreSQL · " if PRODUCTION else "V16 TEST · PostgreSQL · ")+FILESTORE.mode)
 if st.session_state.get("stock_notice"): st.success(st.session_state.pop("stock_notice"))
 
 def active_project_label(options):
@@ -3036,7 +3040,7 @@ elif page == "Paramètres e-mail":
             st.success("Paramètres enregistrés.")
 
 
-elif page == "Tests V16":
+elif page == "Tests V16" and not PRODUCTION:
     st.header("Recette V16 — environnement de test")
     st.info("La recette utilise exclusivement beram_v16_qa et des pièces fictives. Les données de beram_v16_test ne sont pas modifiées. L’envoi SMTP réel n’est pas déclenché.")
     if not CLOUD: st.warning("Connectez Supabase pour lancer la recette PostgreSQL.")

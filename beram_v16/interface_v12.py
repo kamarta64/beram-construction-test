@@ -1,4 +1,6 @@
 import streamlit as st
+import os
+PRODUCTION=os.environ.get("BERAM_PRODUCTION")=="1"
 
 CSS = '''<style>
 .block-container {max-width: 1600px; padding-top: 2rem; padding-bottom: 3rem;}
@@ -19,6 +21,7 @@ CSS = '''<style>
 .beram-hero p {color:#DCE7F7; margin:8px 0 0;}
 </style>'''
 GROUPS = {'Pilotage': [('Tableau de bord','▦'),('Projets','◫')], 'Projet actif':[('Chiffrage','▤'),('Comptabilité','▥'),('GED','▣'),('Rapports','▧')], 'Ressources':[('Articles','◇'),('Ouvrages','◈'),('Stock','▣')], 'Administration':[('Catégories d’articles','▸'),('Corps de métier','▸'),('Référentiels','▸'),('Emplacements','▸'),('Import Excel','▸'),('Paramètres e-mail','▸'),('Tests V16','▸')]}
+if PRODUCTION:GROUPS['Administration']=[(p,i) for p,i in GROUPS['Administration'] if p!='Tests V16']
 LABELS={'Articles':'Catalogue articles','GED':'Documents GED','Stock':'Stock et outillage','Projets':'Mes projets'}
 def navigate(page):
     st.session_state['beram_page']=page
@@ -31,7 +34,7 @@ def shell(options):
     st.markdown(CSS,unsafe_allow_html=True)
     st.session_state.setdefault('beram_page','Tableau de bord')
     with st.sidebar:
-        st.markdown('<div class="beram-brand">BERAM</div><div class="beram-sub">CONSTRUCTION · V16 TEST</div>',unsafe_allow_html=True)
+        st.markdown('<div class="beram-brand">BERAM</div><div class="beram-sub">CONSTRUCTION · V16'+('' if PRODUCTION else ' TEST')+'</div>',unsafe_allow_html=True)
         ids=list(options.values()); labels={v:k for k,v in options.items()}
         if st.session_state.get('beram_project') not in ids: st.session_state['beram_project']=ids[0] if ids else None
         if ids: st.selectbox('Projet actif',ids,format_func=lambda i:labels[i],key='beram_project')
