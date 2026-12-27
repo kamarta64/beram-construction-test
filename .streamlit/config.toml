@@ -1,0 +1,21 @@
+# Thème BERAM « Ardoise et cordeau »
+[theme]
+base = "light"
+primaryColor = "#1747C9"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F5F2"
+textColor = "#20272A"
+linkColor = "#1747C9"
+borderColor = "#C4CAC0"
+showWidgetBorder = true
+baseRadius = "6px"
+font = "Archivo:https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&display=swap"
+headingFontWeights = [700, 700, 600, 600, 600, 600]
+headingFontSizes = ["1.75rem", "1.75rem", "1.2rem", "1.05rem", "1rem", "1rem"]
+chartCategoricalColors = ["#8FB0FF", "#1747C9", "#20272A", "#7D8A84", "#5B7F95", "#B5BDB2"]
+
+[theme.sidebar]
+backgroundColor = "#EEF0EB"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#20272A"
+borderColor = "#C4CAC0"

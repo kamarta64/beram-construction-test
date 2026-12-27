@@ -16,6 +16,7 @@ from streamlit.testing.v1 import AppTest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from navigation_tables import row_id
+from interface_v12 import MENU
 
 def smoke():
     assert row_id((8, 2, 99), [1]) == 2
@@ -35,7 +36,14 @@ def smoke():
             assert not at.exception, (label, [e.message for e in at.exception])
             print("OK",label,flush=True)
         def go(page):
-            at.button(key="nav_"+page).click().run()
+            # Un écran secondaire s'ouvre depuis son entrée de menu, puis en haut de page.
+            if "nav_"+page not in {b.key for b in at.button}:
+                parent=next(pages[0] for _,entries in MENU for _,_,pages in entries if page in pages)
+                at.button(key="nav_"+parent).click().run()
+                at.button(key="sub_"+page).click().run()
+            else:
+                at.button(key="nav_"+page).click().run()
+            assert at.session_state["beram_page"]==page
             checked(page)
         def radio(key, value):
             at.radio(key=key).set_value(value).run()
