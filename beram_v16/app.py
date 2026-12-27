@@ -1,4 +1,5 @@
 import referentiels_v14 as refs
+import transfert_groupe
 import catalogue_v15 as v15
 import interface_catalogue_v15 as catui
 import filtres_catalogue as filters
@@ -2351,6 +2352,7 @@ elif page == "Stock":
         if all_items.empty:
             st.warning("Ajoutez d’abord un article de stock.")
         else:
+            transfert_groupe.panneau(db,all_items,location_values())
             st.subheader("Enregistrer un mouvement")
             choices={int(r.id):f"[{r.type_stock}] #{r.id} | {r.designation} | {r.emplacement or 'Sans emplacement'} — {r.stock_actuel:g} {r.unite}" for r in all_items.itertuples()}
             item_id=nav.choose("Article / outil",choices,"movement_item14",formatter=choices.get)
