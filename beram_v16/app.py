@@ -2350,10 +2350,10 @@ elif page == "Stock":
                 totals=linked.groupby(['article_id','unite'],as_index=False,dropna=False).agg(quantite=('stock_actuel','sum'),valeur=('valeur_stock','sum'),emplacements=('emplacement','nunique'))
                 totals['article']=totals.article_id.map(article_catalog(None,False).set_index('id').article)
                 st.dataframe(totals[['article','unite','quantite','valeur','emplacements']],hide_index=True,use_container_width=True)
-        photos_stock.panneau_lot(db,FILESTORE,materials,"materials")
+        photos_stock.panneau_lot(db,FILESTORE,all_items,"materials")
         stock_management_tab("MATERIAU", materials, "materials")
     if stock_section=="Outillage":
-        photos_stock.panneau_lot(db,FILESTORE,tools,"tools")
+        photos_stock.panneau_lot(db,FILESTORE,all_items,"tools")
         stock_management_tab("OUTILLAGE", tools, "tools")
 
     if stock_section=="Mouvements":
