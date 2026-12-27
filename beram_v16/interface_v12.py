@@ -1,6 +1,13 @@
+import logging
+import os
+import time
+import unicodedata
+from datetime import date, timedelta
+
 import streamlit as st
 
-import os
+import navigation_tables as nav
+
 PRODUCTION=os.environ.get("BERAM_PRODUCTION")=="1"
 # Couleurs, police et arrondis : .streamlit/config.toml. Ici, uniquement les ajustements de mise en page.
 CSS = '''<style>
@@ -22,6 +29,10 @@ CSS = '''<style>
 [data-testid="stMenuButtonBody"] [role="menu"] {background:#FFFFFF; border-color:#CBD3DF; min-width:230px; box-shadow:0 12px 30px rgba(19,35,63,.28);}
 [data-testid="stMenuButtonBody"] [role="menuitem"] {color:#1B2433; min-height:42px; display:flex; align-items:center;}
 [data-testid="stMenuButtonBody"] [role="menuitem"]:is(:hover,[data-focused="true"]) {background:#DCE6FF;}
+[data-testid="stSidebar"] .stButton button strong {margin-left:6px; padding:2px 8px; border-radius:6px; background:#FFE3D3; color:#8F3206; font-size:12px; font-weight:600; white-space:nowrap;}
+.st-key-beram_top {align-items:center; justify-content:space-between; gap:.5rem 1.5rem; margin-bottom:4px;}
+.st-key-beram_search {flex:1 1 320px; max-width:620px;}
+[data-testid="stSelectboxVirtualDropdown"] [data-item-hl] {display:block; white-space:pre; height:22px; line-height:22px; padding-top:0; padding-bottom:0;}
 /* Onglets : écrans regroupés, sections d'un écran, onglets Streamlit */
 .st-key-beram_subnav {border-bottom:1px solid #CBD3DF; margin-bottom:4px; gap:.25rem;}
 .st-key-beram_subnav button {min-height:44px; border:0; border-bottom:3px solid transparent; border-radius:0; background:transparent; color:#4A5568; padding:0 14px;}
@@ -84,9 +95,47 @@ SCROLL = '''<script>(()=>{let n=0;const t=setInterval(()=>{const e=document.quer
 if(e){clearInterval(t);setTimeout(()=>e.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'}),350);}
 else if(++n>50)clearInterval(t);},100);})();</script>'''
 
+# Recherche : genre -> (libellé, table). Lecture seule.
+KINDS = {'article':('Article','articles'),'generique':('Article générique','article_generiques'),'ouvrage':('Ouvrage','ouvrages'),
+    'stock':('Stock','stock_articles'),'document':('Document','ged_documents'),'depense':('Dépense','depenses_reelles'),'projet':('Projet','projets')}
+SEARCH_SQL = """SELECT 'article' genre,id,COALESCE(article,'') nom,COALESCE(dimensions,'') detail,COALESCE(reference_interne,'') reference,CASE WHEN produit_canonique_id IS NULL THEN CASE WHEN actif=1 THEN '' ELSE 'inactif' END ELSE 'rapproche' END info,0 projet FROM articles
+UNION ALL SELECT 'generique',id,COALESCE(nom,''),'',COALESCE(code,''),'',0 FROM article_generiques
+UNION ALL SELECT 'ouvrage',id,COALESCE(nom,''),COALESCE(corps_metier,''),COALESCE(code,''),'',0 FROM ouvrages
+UNION ALL SELECT 'stock',id,COALESCE(designation,''),COALESCE(emplacement,''),COALESCE(reference,''),COALESCE(type_stock,''),0 FROM stock_articles WHERE actif=1
+UNION ALL SELECT 'document',id,COALESCE(titre,''),COALESCE(emetteur,''),COALESCE(reference,''),'',projet_id FROM ged_documents
+UNION ALL SELECT 'depense',id,COALESCE(libelle,''),COALESCE(fournisseur,''),COALESCE(reference,''),'',projet_id FROM depenses_reelles
+UNION ALL SELECT 'projet',id,COALESCE(nom,''),COALESCE(client,''),'','',0 FROM projets"""
+# Mêmes règles que les écrans Comptabilité, GED et Stock.
+ALERTS_SQL = """SELECT
+(SELECT COUNT(*) FROM depenses_reelles WHERE projet_id=? AND statut<>'Payé' AND date_echeance<>'' AND date_echeance<?) retard,
+(SELECT COUNT(*) FROM ged_documents WHERE projet_id=? AND archive=0 AND date_echeance<>'' AND date_echeance<=?) echeances,
+(SELECT COUNT(*) FROM stock_articles sa WHERE sa.actif=1 AND sa.type_stock='MATERIAU' AND COALESCE((SELECT SUM(CASE
+ WHEN sm.type_mouvement IN ('Entrée','Retour','Stock initial','Ajustement +') THEN sm.quantite
+ WHEN sm.type_mouvement IN ('Sortie','Affectation chantier','Mise au rebut','Prêt','Ajustement -') THEN -sm.quantite
+ ELSE 0 END) FROM stock_mouvements sm WHERE sm.article_stock_id=sa.id),0)<=sa.stock_minimal) bas"""
+
+def read(qdf, name, sql, params=()):
+    """Lecture gardée 30 s, renouvelée à chaque changement d'écran. Une erreur ne bloque jamais l'application."""
+    cache=st.session_state.setdefault('beram_cache',{})
+    entry=cache.get(name)
+    if entry and entry[0]==params and time.monotonic()-entry[1]<30: return entry[2]
+    try: rows=[tuple(row) for row in qdf(sql,params).itertuples(index=False)]
+    except Exception as error:
+        logging.getLogger(__name__).warning('Navigation, lecture %s impossible : %s',name,type(error).__name__); rows=[]
+    cache[name]=(params,time.monotonic(),rows)
+    return rows
+
+def alerts(qdf, pid):
+    """Écran -> mention affichée dans le menu."""
+    today=date.today(); pid=int(pid) if pid else 0
+    rows=read(qdf,'alertes',ALERTS_SQL,(pid,today.isoformat(),pid,(today+timedelta(days=30)).isoformat()))
+    late,due,low=(int(n or 0) for n in rows[0]) if rows else (0,0,0)
+    return {page:text for page,n,text in (('Comptabilité',late,f'{late} en retard'),('GED',due,f'{due} à échéance'),('Stock',low,f'{low} bas')) if n}
+
 def navigate(page, target='TOP'):
     st.session_state['beram_page']=page
     st.session_state['beram_scroll']=target
+    st.session_state.pop('beram_cache',None)
 
 def open_project(pid, page):
     st.session_state["beram_project"]=pid
@@ -99,7 +148,43 @@ def create():
     for key,value in state.items(): st.session_state[key]=value
     navigate(page,target or 'TOP')
 
-def shell(options):
+def open_result(qdf, details):
+    choice=st.session_state.get('beram_search'); st.session_state['beram_search']=None
+    if not choice: return
+    kind,item=choice; info,project=details.get(choice,('',0))
+    if qdf(f'SELECT id FROM {KINDS[kind][1]} WHERE id=?',(item,)).empty:
+        st.session_state.pop('beram_cache',None); st.toast('Cet élément n’existe plus.'); return
+    if project: st.session_state['beram_project']=project
+    if kind=='article':
+        nav.select_product(item,set() if info=='rapproche' else {item},reset_filters=True,show_inactive=bool(info))
+        navigate('Articles','.st-key-extra_aid' if info=='rapproche' else '.st-key-catalogue_edit_pick')
+    elif kind=='generique':
+        nav.clear_keys('catalogue_v151_filter_')
+        st.session_state.update({'catalogue_section':'Articles génériques','gen_action15':'Consulter / modifier','gen_pick15':item})
+        navigate('Articles','.st-key-gen_pick15')
+    elif kind=='ouvrage':
+        nav.set_selection(item,'ouv_pick','ouv_dup'); navigate('Ouvrages','.st-key-ouv_pick')
+    elif kind=='stock':
+        nav.open_stock_item(item,info); navigate('Stock','.st-key-materials_edit_select' if info=='MATERIAU' else '.st-key-tools_edit_select')
+    elif kind=='document':
+        nav.open_ged_document(item); navigate('GED','.st-key-ged_pick')
+    elif kind=='depense':
+        st.session_state.update({'expense_action':'Modifier / supprimer','expense_edit_select':item}); navigate('Comptabilité','.st-key-expense_edit_select')
+    else: open_project(item,'Tableau de bord')
+
+def search(qdf):
+    names,details={},{}
+    for kind,item,name,detail,reference,info,project in read(qdf,'recherche',SEARCH_SQL):
+        key=(kind,int(item)); details[key]=(info,int(project or 0))
+        label=' · '.join(' '.join(x.split()) for x in (name,detail,reference) if x.strip())+f' ({KINDS[kind][0]})'
+        # Seconde ligne sans accents, masquée par le CSS : « cable » trouve aussi « Câble ».
+        plain=''.join(c for c in unicodedata.normalize('NFD',label) if not unicodedata.combining(c))
+        names[key]=label if plain==label else label+'\n'+plain
+    if names:
+        st.selectbox('Rechercher partout',sorted(names,key=lambda k:names[k].casefold()),index=None,key='beram_search',format_func=lambda k:names.get(k,''),
+            placeholder='Rechercher un article, une facture, un document…',icon=':material/search:',label_visibility='collapsed',on_change=open_result,args=(qdf,details))
+
+def shell(options, qdf=None):
     st.markdown(CSS,unsafe_allow_html=True)
     current=st.session_state.setdefault('beram_page','Tableau de bord')
     ids=list(options.values()); labels={v:k for k,v in options.items()}
@@ -111,17 +196,24 @@ def shell(options):
         else: st.caption('Aucun projet actif')
         st.button('Gérer les projets',icon=':material/home_work:',key='nav_Projets',width='stretch',type='primary' if current=='Projets' else 'secondary',on_click=navigate,args=('Projets',))
         st.menu_button('Créer',[label for label,entry in CREATE.items() if ids or not entry[3]],icon=':material/add:',key='beram_create',width='stretch',on_click=create)
+        notes=alerts(qdf,st.session_state.get('beram_project')) if qdf else {}
         for group,entries in MENU:
             st.markdown(f'<div class="beram-group">{group}</div>',unsafe_allow_html=True)
             for label,icon,pages in entries:
                 active=current in pages
                 if active: siblings=pages
-                st.button(label,icon=f':material/{icon}:',key='nav_'+pages[0],width='stretch',type='primary' if active else 'secondary',on_click=navigate,args=(pages[0],))
+                note=next((notes[p] for p in pages if p in notes),'')
+                st.button(label+(f' **{note}**' if note else ''),icon=f':material/{icon}:',key='nav_'+pages[0],width='stretch',type='primary' if active else 'secondary',on_click=navigate,args=(pages[0],))
     with st.container(key='beram_anchor'):
         target=st.session_state.pop('beram_scroll',None)
-        if target: st.html(TOP if target=='TOP' else SCROLL.replace('SELECTOR',target),unsafe_allow_javascript=True)
-    if current in PROJECT_PAGES and ids:
-        st.caption('Projet : '+labels[st.session_state['beram_project']])
+        if target:
+            # Le numéro change à chaque fois : un script identique ne serait pas rejoué par le navigateur.
+            st.session_state['beram_step']=st.session_state.get('beram_step',0)+1
+            script=TOP if target=='TOP' else SCROLL.replace('SELECTOR',target)
+            st.html(script.replace('<script>',f'<script>/* {st.session_state["beram_step"]} */'),unsafe_allow_javascript=True)
+    with st.container(horizontal=True,key='beram_top'):
+        if qdf: search(qdf)
+        if current in PROJECT_PAGES and ids: st.caption('Projet : '+labels[st.session_state['beram_project']],width='content')
     if len(siblings)>1:
         with st.container(horizontal=True,key='beram_subnav'):
             for page in siblings:

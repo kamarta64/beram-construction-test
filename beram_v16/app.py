@@ -1049,7 +1049,7 @@ else:
 
 available_units = qdf("SELECT nom FROM ref_unites ORDER BY nom").nom.tolist()
 UNITES = [u for u in UNITES if u in available_units] + [u for u in available_units if u not in UNITES]
-page = ui.shell(project_options())
+page = ui.shell(project_options(),qdf)
 if CLOUD: st.sidebar.info(("V16 · PostgreSQL · " if PRODUCTION else "V16 TEST · PostgreSQL · ")+FILESTORE.mode)
 if st.session_state.get("stock_notice"): st.success(st.session_state.pop("stock_notice"))
 
