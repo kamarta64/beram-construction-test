@@ -56,7 +56,7 @@ def transferer(con, attendus, destination, jour, responsable='', commentaire='')
 
 
 def panneau(db, articles, destinations):
-    with st.expander('Déplacer plusieurs articles', icon=':material/move_down:'):
+    with st.expander('Déplacer plusieurs articles', icon=':material/move_down:', key='tg_bloc', on_change='rerun'):
         dispo = articles[articles.stock_actuel > 0].copy()
         dispo['emplacement'] = dispo.emplacement.fillna('')
         if dispo.empty: st.info('Aucun article en stock à déplacer.'); return

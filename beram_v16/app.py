@@ -1,5 +1,6 @@
 import referentiels_v14 as refs
 import transfert_groupe
+import photos_stock
 import catalogue_v15 as v15
 import interface_catalogue_v15 as catui
 import filtres_catalogue as filters
@@ -2224,8 +2225,11 @@ elif page == "Stock":
                 cols = ["id","article_id","categorie","reference","designation","emplacement","unite","stock_actuel","stock_minimal","prix_unitaire","valeur_stock"]
                 if stock_type == "OUTILLAGE":
                     cols += ["marque","modele","numero_serie","etat_outillage","responsable","fin_garantie"]
-                nav.selectable(filtered[cols], key=f"stock_{key_prefix}",target=f"{key_prefix}_edit_select",on_pick=lambda item: nav.set_selection(item,"movement_item14"),
-                    column_config={"prix_unitaire": st.column_config.NumberColumn("PU",format="%.2f €"),
+                shown=filtered[cols].copy()
+                thumbs=[photos_stock.vignette(FILESTORE,p) for p in filtered.photo_chemin]
+                if any(thumbs): shown.insert(0,"photo",thumbs)
+                nav.selectable(shown, key=f"stock_{key_prefix}",ids=filtered.id.tolist(),target=f"{key_prefix}_edit_select",on_pick=lambda item: nav.set_selection(item,"movement_item14"),
+                    column_config={"photo": st.column_config.ImageColumn("Photo",width="small"),"prix_unitaire": st.column_config.NumberColumn("PU",format="%.2f €"),
                     "valeur_stock": st.column_config.NumberColumn("Valeur",format="%.2f €")})
         with right:
             edit_panel=st.container()
@@ -2258,7 +2262,7 @@ elif page == "Stock":
                     purchase_date=c1.date_input("Date d’achat",value=None)
                     warranty=c2.date_input("Fin de garantie",value=None)
                 notes=st.text_area("Notes")
-                photo=st.file_uploader("Photo / document",type=["png","jpg","jpeg","pdf"],key=f"{key_prefix}_file")
+                photo=st.file_uploader("Photo / document",type=photos_stock.FORMATS+["pdf"],key=f"{key_prefix}_file")
                 if st.form_submit_button(f"Ajouter le {label}",type="primary"):
                     if not designation.strip():
                         st.error("La désignation est obligatoire.")
@@ -2266,7 +2270,10 @@ elif page == "Stock":
                         st.error("Une fiche existe déjà pour cet article et cet emplacement. Enregistrez une entrée de stock.")
                     else:
                         rel=None
-                        if photo: rel,_=save_uploaded_file(photo,STOCK_DIR,prefix=f"{stock_type.lower()}_")
+                        if photo and photos_stock.est_image(photo.name):
+                            try: rel=photos_stock.deposer(FILESTORE,photo.getvalue())
+                            except ValueError as exc: st.error(str(exc)); st.stop()
+                        elif photo: rel,_=save_uploaded_file(photo,STOCK_DIR,prefix=f"{stock_type.lower()}_")
                         item_id=exec_sql("""INSERT INTO stock_articles(type_stock,categorie,emplacement,reference,designation,unite,
                             stock_minimal,prix_unitaire,fournisseur,marque,modele,numero_serie,date_achat,fin_garantie,
                             etat_outillage,responsable,notes,photo_chemin,actif,date_creation,article_id)
@@ -2287,8 +2294,7 @@ elif page == "Stock":
                 item_id=nav.choose(f"Choisir un {label}",choices,f"{key_prefix}_edit_select",formatter=choices.get)
                 row=filtered[filtered.id==item_id].iloc[0]
                 st.button("Enregistrer un mouvement pour cette fiche",key=f"stock_goto_move_{item_id}",on_click=nav.open_movement,args=(item_id,))
-                if row.photo_chemin:
-                    attachment_download_and_preview(row.photo_chemin,Path(row.photo_chemin).name,f"stock_detail_{item_id}")
+                photos_stock.panneau_fiche(db,FILESTORE,row,lambda: attachment_download_and_preview(row.photo_chemin,Path(row.photo_chemin).name,f"stock_detail_{item_id}"))
                 with st.form(f"{key_prefix}_edit_{item_id}"):
                     ed_desc=st.text_input("Désignation",value=norm(row.designation))
                     c1,c2=st.columns(2)
@@ -2344,8 +2350,10 @@ elif page == "Stock":
                 totals=linked.groupby(['article_id','unite'],as_index=False,dropna=False).agg(quantite=('stock_actuel','sum'),valeur=('valeur_stock','sum'),emplacements=('emplacement','nunique'))
                 totals['article']=totals.article_id.map(article_catalog(None,False).set_index('id').article)
                 st.dataframe(totals[['article','unite','quantite','valeur','emplacements']],hide_index=True,use_container_width=True)
+        photos_stock.panneau_lot(db,FILESTORE,materials,"materials")
         stock_management_tab("MATERIAU", materials, "materials")
     if stock_section=="Outillage":
+        photos_stock.panneau_lot(db,FILESTORE,tools,"tools")
         stock_management_tab("OUTILLAGE", tools, "tools")
 
     if stock_section=="Mouvements":
