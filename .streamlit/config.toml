@@ -1,21 +1,22 @@
-# Thème BERAM « Ardoise et cordeau »
+# Thème BERAM « Gestion » : menu bleu nuit, fond clair, cartes blanches
 [theme]
 base = "light"
-primaryColor = "#1747C9"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F4F5F2"
-textColor = "#20272A"
-linkColor = "#1747C9"
-borderColor = "#C4CAC0"
+primaryColor = "#1D4ED8"
+backgroundColor = "#F2F4F8"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#1B2433"
+linkColor = "#1D4ED8"
+borderColor = "#CBD3DF"
 showWidgetBorder = true
-baseRadius = "6px"
-font = "Archivo:https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&display=swap"
-headingFontWeights = [700, 700, 600, 600, 600, 600]
-headingFontSizes = ["1.75rem", "1.75rem", "1.2rem", "1.05rem", "1rem", "1rem"]
-chartCategoricalColors = ["#8FB0FF", "#1747C9", "#20272A", "#7D8A84", "#5B7F95", "#B5BDB2"]
+baseRadius = "8px"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+headingFontWeights = [700, 700, 700, 600, 600, 600]
+headingFontSizes = ["1.65rem", "1.65rem", "1.2rem", "1.05rem", "1rem", "1rem"]
+chartCategoricalColors = ["#93B4F5", "#1D4ED8", "#13233F", "#4BB56F", "#F0683A", "#8F7BE0"]
+dataframeHeaderBackgroundColor = "#E8EDF6"
 
 [theme.sidebar]
-backgroundColor = "#EEF0EB"
-secondaryBackgroundColor = "#FFFFFF"
-textColor = "#20272A"
-borderColor = "#C4CAC0"
+backgroundColor = "#13233F"
+secondaryBackgroundColor = "#1E3357"
+textColor = "#FFFFFF"
+borderColor = "#3A5078"
