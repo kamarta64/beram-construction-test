@@ -1,6 +1,7 @@
 import referentiels_v14 as refs
 import transfert_groupe
 import photos_stock
+import rapports
 import catalogue_v15 as v15
 import interface_catalogue_v15 as catui
 import filtres_catalogue as filters
@@ -2960,56 +2961,8 @@ elif page == "Comptabilité":
             nav.selectable(suppliers_df,key="accounting_suppliers",target="supplier_edit_pick",extra={"beram_page":"Référentiels","referential_section":"Fournisseurs"})
 
 elif page == "Rapports":
-    st.header("Synthèse, rapport PDF et envoi par e-mail")
     options = project_options()
-    if not options:
-        st.warning("Aucun projet disponible.")
-        st.stop()
-    choice = active_project_label(options)
-    pid = options[choice]
-    project, synthese, detail, base, imp, total = project_summary(pid)
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Sous-total HT", money(base))
-    c2.metric("Imprévus", money(imp))
-    c3.metric("Total projet HT", money(total))
-    c4.metric("Coût HT / m²", money(total / float(project["surface"])) if float(project["surface"] or 0) else "—")
-    if not synthese.empty:
-        st.subheader("Synthèse par corps de métier")
-        st.dataframe(synthese, use_container_width=True, hide_index=True, column_config={"total_ht": st.column_config.NumberColumn("Montant HT", format="%.2f €")})
-        st.bar_chart(synthese.set_index("corps_metier"))
-    st.subheader("Détail")
-    st.dataframe(detail, use_container_width=True, hide_index=True, column_config={"prix_unitaire": st.column_config.NumberColumn("PU HT", format="%.2f €"), "total_ht": st.column_config.NumberColumn("Total HT", format="%.2f €")})
-
-    st.subheader("Options du rapport")
-    copt1,copt2=st.columns(2)
-    include_tech=copt1.checkbox("Inclure les fiches techniques des articles utilisés",value=False)
-    include_quotes=copt2.checkbox("Inclure la liste et les pièces PDF des devis externes",value=True)
-    pdf_bytes = generate_pdf(pid, include_tech_sheets=include_tech, include_quote_attachments=include_quotes)
-    filename = f"rapport_chiffrage_{pid}_{date.today().isoformat()}.pdf"
-    csv = detail.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
-    excel_bytes = generate_excel_report(pid)
-    docx_bytes = generate_docx_report(pid)
-    c1, c2, c3, c4 = st.columns(4)
-    c1.download_button("Rapport PDF", pdf_bytes, file_name=filename, mime="application/pdf", type="primary")
-    c2.download_button("Rapport Word", docx_bytes, file_name=f"rapport_chiffrage_{pid}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-    c3.download_button("Rapport Excel", excel_bytes, file_name=f"rapport_chiffrage_{pid}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    c4.download_button("Détail CSV", csv, file_name=f"chiffrage_projet_{pid}.csv", mime="text/csv")
-
-    with st.expander("Envoyer le rapport par e-mail"):
-        st.caption("L’envoi utilise les paramètres SMTP définis dans Administration > Paramètres e-mail.")
-        with st.form("email_report"):
-            recipient = st.text_input("Destinataire *")
-            subject = st.text_input("Objet", value=f"Rapport de chiffrage - {project['nom']}")
-            body = st.text_area("Message", value=f"Bonjour,\n\nVeuillez trouver ci-joint le rapport de chiffrage du projet {project['nom']}.\n\nCordialement")
-            if st.form_submit_button("Envoyer le PDF par e-mail", type="primary"):
-                if "@" not in recipient:
-                    st.error("Veuillez saisir une adresse e-mail valide.")
-                else:
-                    try:
-                        send_report_email(recipient.strip(), subject.strip(), body, pdf_bytes, filename)
-                        st.success("Rapport envoyé par e-mail.")
-                    except Exception as exc:
-                        st.error(f"Échec de l’envoi : {exc}")
+    rapports.page(qdf,project_summary,get_stock_items,FILESTORE,merge_pdf_attachments,send_report_email,options[active_project_label(options)] if options else None)
 
 elif page == "Import Excel":
     st.header("Import Excel de la base d’articles")
