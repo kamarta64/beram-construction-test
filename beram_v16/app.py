@@ -2,6 +2,7 @@ import referentiels_v14 as refs
 import transfert_groupe
 import photos_stock
 import rapports
+import sauvegarde
 import catalogue_v15 as v15
 import interface_catalogue_v15 as catui
 import filtres_catalogue as filters
@@ -2978,6 +2979,9 @@ elif page == "Import Excel":
         finally:
             con.close()
         st.success(f"Import terminé : {n} nouvel(le)(s) article(s) ajouté(e)(s). Les doublons exacts ont été ignorés.")
+
+elif page == "Sauvegarde":
+    sauvegarde.page(db,FILESTORE,get_setting,set_setting)
 
 elif page == "Paramètres e-mail":
     st.header("Paramètres d’envoi par e-mail")

@@ -61,6 +61,7 @@ def demander_code():
 controler_base()
 demander_code()
 os.environ['BERAM_REQUIRE_SUPABASE'] = '1'
+os.environ['BERAM_ENVIRONNEMENT'] = 'essais'
 os.environ['BERAM_PRODUCTION'] = '1'  # mêmes contrôles de connexion que la production
 sys.path.insert(0, str(ROOT))
 st.warning('**BASE D’ESSAIS** : rien de ce que vous saisissez ici n’arrive dans BERAM64.')

@@ -7,6 +7,7 @@ from datetime import date, timedelta
 import streamlit as st
 
 import navigation_tables as nav
+import sauvegarde
 
 PRODUCTION=os.environ.get("BERAM_PRODUCTION")=="1"
 # Couleurs, police et arrondis : .streamlit/config.toml. Ici, uniquement les ajustements de mise en page.
@@ -72,7 +73,7 @@ MENU = [
         ('Stock', 'inventory_2', ['Stock']),
     ]),
     ('Application', [
-        ('Réglages', 'settings', ['Catégories d’articles','Corps de métier','Référentiels','Emplacements','Import Excel','Paramètres e-mail']+([] if PRODUCTION else ['Tests V16'])),
+        ('Réglages', 'settings', ['Catégories d’articles','Corps de métier','Référentiels','Emplacements','Import Excel','Paramètres e-mail','Sauvegarde']+([] if PRODUCTION else ['Tests V16'])),
     ]),
 ]
 LABELS={'Tableau de bord':'Synthèse','Paramètres e-mail':'E-mail'}
@@ -130,7 +131,10 @@ def alerts(qdf, pid):
     today=date.today(); pid=int(pid) if pid else 0
     rows=read(qdf,'alertes',ALERTS_SQL,(pid,today.isoformat(),pid,(today+timedelta(days=30)).isoformat()))
     late,due,low=(int(n or 0) for n in rows[0]) if rows else (0,0,0)
-    return {page:text for page,n,text in (('Comptabilité',late,f'{late} en retard'),('GED',due,f'{due} à échéance'),('Stock',low,f'{low} bas')) if n}
+    notes={page:text for page,n,text in (('Comptabilité',late,f'{late} en retard'),('GED',due,f'{due} à échéance'),('Stock',low,f'{low} bas')) if n}
+    saved=read(qdf,'sauvegarde',"SELECT valeur FROM parametres WHERE cle='derniere_sauvegarde'")
+    text=sauvegarde.mention(saved[0][0] if saved else None)
+    return {**notes,'Sauvegarde':text} if text else notes
 
 def navigate(page, target='TOP'):
     st.session_state['beram_page']=page
