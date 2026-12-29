@@ -1,5 +1,6 @@
 import referentiels_v14 as refs
 import transfert_groupe
+import consultation_stock as conso
 import photos_stock
 import rapports
 import sauvegarde
@@ -2183,7 +2184,7 @@ elif page == "Stock":
     st.header("Stock matériaux et inventaire de l’outillage")
     st.caption("Suivi des quantités, mouvements, affectations chantier, seuils d’alerte et inventaires physiques.")
 
-    stock_section=st.radio("Section stock",["Tableau de bord", "Matériaux", "Outillage", "Mouvements", "Inventaires", "Import / paramètres"],horizontal=True,key="stock_section",label_visibility="collapsed")
+    stock_section=st.radio("Section stock",["Tableau de bord", "Matériaux", "Outillage", "Mouvements", "Inventaires", "Import / paramètres"],horizontal=True,key="stock_section",label_visibility="collapsed",on_change=lambda: st.session_state.update(materials_vue="liste",tools_vue="liste"))
 
     materials = get_stock_items("MATERIAU")
     tools = get_stock_items("OUTILLAGE")
@@ -2193,8 +2194,7 @@ elif page == "Stock":
         mat_value = float(materials["valeur_stock"].sum()) if not materials.empty else 0.0
         tool_value = float(tools["valeur_stock"].sum()) if not tools.empty else 0.0
         alerts = materials[materials["stock_actuel"] <= materials["stock_minimal"]] if not materials.empty else pd.DataFrame()
-        loaned = qdf("""SELECT COUNT(DISTINCT article_stock_id) n FROM stock_mouvements
-            WHERE type_mouvement IN ('Prêt','Affectation chantier')""").iloc[0,0]
+        loans = conso.outils_sortis(qdf)
         c1,c2,c3,c4 = st.columns(4)
         c1.metric("Références matériaux", len(materials))
         c2.metric("Outillage inventorié", len(tools))
@@ -2203,6 +2203,7 @@ elif page == "Stock":
         if not alerts.empty:
             st.subheader("Alertes stock matériaux")
             nav.selectable(alerts[["categorie","designation","emplacement","stock_actuel","stock_minimal","unite"]],key="stock_alerts",ids=alerts.id.tolist(),on_pick=lambda item: nav.open_stock_item(item,"MATERIAU"))
+        conso.tableau_sortis(loans)
         recent = qdf("""SELECT sm.id,sm.article_stock_id,sm.date_mouvement,sa.type_stock,sa.designation,sm.type_mouvement,
             sm.quantite,sm.responsable,sm.reference_piece FROM stock_mouvements sm
             JOIN stock_articles sa ON sa.id=sm.article_stock_id ORDER BY sm.id DESC LIMIT 20""")
@@ -2212,91 +2213,84 @@ elif page == "Stock":
             recent_map={r.id:(r.article_stock_id,r.type_stock) for r in recent.itertuples()}
             nav.selectable(recent.drop(columns=["article_stock_id"]),key="stock_recent",on_pick=lambda mid: nav.open_stock_item(*recent_map[mid]))
 
-    def stock_management_tab(stock_type, data, key_prefix):
+    def stock_management_tab(stock_type, data, key_prefix, loans):
+        """Liste, fiche, modification ou ajout : une seule vue à la fois, sur toute la largeur."""
         label = "matériau" if stock_type == "MATERIAU" else "outil"
-        left, right = st.columns([1.35, 1])
-        with left:
-            search = st.text_input("Rechercher", key=f"{key_prefix}_search")
-            filtered = data.copy()
-            if search and not filtered.empty:
-                mask = filtered.astype(str).apply(lambda col: col.str.contains(search, case=False, na=False)).any(axis=1)
-                filtered = filtered[mask]
-            if filtered.empty:
-                st.info(f"Aucun {label} enregistré.")
+        view=st.session_state.setdefault(f"{key_prefix}_vue","liste")
+        conso.conserver_filtres(key_prefix)
+        row=None
+        with st.container(key=f"{key_prefix}_zone_{view}"):
+            if view in ("fiche","modification"):
+                with st.container(horizontal=True,vertical_alignment="bottom"):
+                    st.button("Retour à la liste",icon=":material/arrow_back:",key=f"{key_prefix}_retour",on_click=conso.aller,args=(key_prefix,"liste"))
+                    row=conso.choisir(data,key_prefix,label)
+                if row is None: view=st.session_state[f"{key_prefix}_vue"]="liste"
+            if view=="liste":
+                conso.liste(data,key_prefix,label,FILESTORE,loans)
+                st.button(f"Ajouter un {label}",icon=":material/add:",type="primary",key=f"{key_prefix}_ajouter",on_click=conso.aller,args=(key_prefix,"ajout"))
+            elif view=="fiche":
+                item_id=int(row.id)
+                conso.fiche(db,qdf,FILESTORE,row,key_prefix,loans,lambda: attachment_download_and_preview(row.photo_chemin,Path(row.photo_chemin).name,f"stock_detail_{item_id}"))
+            elif view=="ajout":
+                st.button("Retour à la liste",icon=":material/arrow_back:",key=f"{key_prefix}_retour",on_click=conso.aller,args=(key_prefix,"liste"))
+                st.subheader(f"Ajouter un {label}")
+                with st.form(f"{key_prefix}_add", clear_on_submit=True):
+                    c1,c2=st.columns(2)
+                    designation=c1.text_input("Désignation *")
+                    category=c2.selectbox("Catégorie",["Autres"]+cv11.tools_paths(),key=f"toolcat_{key_prefix}") if stock_type=="OUTILLAGE" else c2.selectbox("Catégorie",["Non classé"]+sorted(category_paths().values()))
+                    reference=c1.text_input("Référence")
+                    location=location_widget("Emplacement",f"location_add_{key_prefix}",container=c2)
+                    unit=c1.selectbox("Unité", UNITES, index=0)
+                    minimum=c2.number_input("Stock minimal",min_value=0.0,value=0.0)
+                    price=c1.number_input("Prix unitaire HT",min_value=0.0,value=0.0)
+                    initial=c2.number_input("Quantité initiale",min_value=0.0,value=0.0)
+                    supplier=c1.text_input("Fournisseur")
+                    linked_article_id=None
+                    if stock_type == "MATERIAU":
+                        catalog=article_catalog(None,True)
+                        art_labels=["— Aucun lien —"]+[f"#{r.id} | {r.article}" for r in catalog.itertuples()]
+                        art_choice=st.selectbox("Référence article associée (facultatif)",art_labels,key=f"{key_prefix}_linked_article")
+                        if art_choice!="— Aucun lien —": linked_article_id=int(art_choice.split("#",1)[1].split(" ",1)[0])
+                    brand=model=serial=condition=responsible=""
+                    purchase_date=warranty=None
+                    if stock_type == "OUTILLAGE":
+                        brand=c2.text_input("Marque")
+                        model=c1.text_input("Modèle")
+                        serial=c2.text_input("N° de série")
+                        condition=c1.selectbox("État",["Neuf","Très bon","Bon","À contrôler","À réparer","Hors service"])
+                        responsible=c2.text_input("Responsable / détenteur")
+                        purchase_date=c1.date_input("Date d’achat",value=None)
+                        warranty=c2.date_input("Fin de garantie",value=None)
+                    notes=st.text_area("Notes")
+                    photo=st.file_uploader("Photo / document",type=photos_stock.FORMATS+["pdf"],key=f"{key_prefix}_file")
+                    if st.form_submit_button("Ajouter le matériau" if stock_type=="MATERIAU" else "Ajouter l’outil",type="primary"):
+                        if not designation.strip():
+                            st.error("La désignation est obligatoire.")
+                        elif linked_article_id is not None and not qdf("SELECT id FROM stock_articles WHERE type_stock='MATERIAU' AND article_id IN (SELECT id FROM v15_produits_lies WHERE produit_id=(SELECT produit_id FROM v15_produits_lies WHERE id=?)) AND lower(trim(coalesce(emplacement,'')))=lower(trim(?))",(linked_article_id,location)).empty:
+                            st.error("Une fiche existe déjà pour cet article et cet emplacement. Enregistrez une entrée de stock.")
+                        else:
+                            rel=None
+                            if photo and photos_stock.est_image(photo.name):
+                                try: rel=photos_stock.deposer(FILESTORE,photo.getvalue())
+                                except ValueError as exc: st.error(str(exc)); st.stop()
+                            elif photo: rel,_=save_uploaded_file(photo,STOCK_DIR,prefix=f"{stock_type.lower()}_")
+                            item_id=exec_sql("""INSERT INTO stock_articles(type_stock,categorie,emplacement,reference,designation,unite,
+                                stock_minimal,prix_unitaire,fournisseur,marque,modele,numero_serie,date_achat,fin_garantie,
+                                etat_outillage,responsable,notes,photo_chemin,actif,date_creation,article_id)
+                                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)""",
+                                (stock_type,category,location,reference,designation,unit,minimum,price,supplier,brand,model,serial,
+                                 purchase_date.isoformat() if purchase_date else None,warranty.isoformat() if warranty else None,
+                                 condition or None,responsible or None,notes,rel,date.today().isoformat(),linked_article_id))
+                            if initial:
+                                exec_sql("""INSERT INTO stock_mouvements(article_stock_id,type_mouvement,quantite,prix_unitaire,
+                                    emplacement_destination,date_mouvement,reference_piece,commentaire)
+                                    VALUES(?,?,?,?,?,?,?,?)""",(item_id,"Stock initial",initial,price,location,date.today().isoformat(),"INITIAL","Création article"))
+                            st.session_state[f"{key_prefix}_edit_select"]=int(item_id)
+                            conso.fin(key_prefix,f"{label.capitalize()} ajouté.","fiche")
             else:
-                cols = ["id","article_id","categorie","reference","designation","emplacement","unite","stock_actuel","stock_minimal","prix_unitaire","valeur_stock"]
-                if stock_type == "OUTILLAGE":
-                    cols += ["marque","modele","numero_serie","etat_outillage","responsable","fin_garantie"]
-                shown=filtered[cols].copy()
-                thumbs=[photos_stock.vignette(FILESTORE,p) for p in filtered.photo_chemin]
-                if any(thumbs): shown.insert(0,"photo",thumbs)
-                nav.selectable(shown, key=f"stock_{key_prefix}",ids=filtered.id.tolist(),target=f"{key_prefix}_edit_select",on_pick=lambda item: nav.set_selection(item,"movement_item14"),
-                    column_config={"photo": st.column_config.ImageColumn("Photo",width="small"),"prix_unitaire": st.column_config.NumberColumn("PU",format="%.2f €"),
-                    "valeur_stock": st.column_config.NumberColumn("Valeur",format="%.2f €")})
-        with right:
-            edit_panel=st.container()
-            st.subheader(f"Ajouter un {label}")
-            with st.form(f"{key_prefix}_add", clear_on_submit=True):
-                c1,c2=st.columns(2)
-                designation=c1.text_input("Désignation *")
-                category=c2.selectbox("Catégorie",["Autres"]+cv11.tools_paths(),key=f"toolcat_{key_prefix}") if stock_type=="OUTILLAGE" else c2.selectbox("Catégorie",["Non classé"]+sorted(category_paths().values()))
-                reference=c1.text_input("Référence")
-                location=location_widget("Emplacement",f"location_add_{key_prefix}",container=c2)
-                unit=c1.selectbox("Unité", UNITES, index=0)
-                minimum=c2.number_input("Stock minimal",min_value=0.0,value=0.0)
-                price=c1.number_input("Prix unitaire HT",min_value=0.0,value=0.0)
-                initial=c2.number_input("Quantité initiale",min_value=0.0,value=0.0)
-                supplier=c1.text_input("Fournisseur")
-                linked_article_id=None
-                if stock_type == "MATERIAU":
-                    catalog=article_catalog(None,True)
-                    art_labels=["— Aucun lien —"]+[f"#{r.id} | {r.article}" for r in catalog.itertuples()]
-                    art_choice=st.selectbox("Référence article associée (facultatif)",art_labels,key=f"{key_prefix}_linked_article")
-                    if art_choice!="— Aucun lien —": linked_article_id=int(art_choice.split("#",1)[1].split(" ",1)[0])
-                brand=model=serial=condition=responsible=""
-                purchase_date=warranty=None
-                if stock_type == "OUTILLAGE":
-                    brand=c2.text_input("Marque")
-                    model=c1.text_input("Modèle")
-                    serial=c2.text_input("N° de série")
-                    condition=c1.selectbox("État",["Neuf","Très bon","Bon","À contrôler","À réparer","Hors service"])
-                    responsible=c2.text_input("Responsable / détenteur")
-                    purchase_date=c1.date_input("Date d’achat",value=None)
-                    warranty=c2.date_input("Fin de garantie",value=None)
-                notes=st.text_area("Notes")
-                photo=st.file_uploader("Photo / document",type=photos_stock.FORMATS+["pdf"],key=f"{key_prefix}_file")
-                if st.form_submit_button(f"Ajouter le {label}",type="primary"):
-                    if not designation.strip():
-                        st.error("La désignation est obligatoire.")
-                    elif linked_article_id is not None and not qdf("SELECT id FROM stock_articles WHERE type_stock='MATERIAU' AND article_id IN (SELECT id FROM v15_produits_lies WHERE produit_id=(SELECT produit_id FROM v15_produits_lies WHERE id=?)) AND lower(trim(coalesce(emplacement,'')))=lower(trim(?))",(linked_article_id,location)).empty:
-                        st.error("Une fiche existe déjà pour cet article et cet emplacement. Enregistrez une entrée de stock.")
-                    else:
-                        rel=None
-                        if photo and photos_stock.est_image(photo.name):
-                            try: rel=photos_stock.deposer(FILESTORE,photo.getvalue())
-                            except ValueError as exc: st.error(str(exc)); st.stop()
-                        elif photo: rel,_=save_uploaded_file(photo,STOCK_DIR,prefix=f"{stock_type.lower()}_")
-                        item_id=exec_sql("""INSERT INTO stock_articles(type_stock,categorie,emplacement,reference,designation,unite,
-                            stock_minimal,prix_unitaire,fournisseur,marque,modele,numero_serie,date_achat,fin_garantie,
-                            etat_outillage,responsable,notes,photo_chemin,actif,date_creation,article_id)
-                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)""",
-                            (stock_type,category,location,reference,designation,unit,minimum,price,supplier,brand,model,serial,
-                             purchase_date.isoformat() if purchase_date else None,warranty.isoformat() if warranty else None,
-                             condition or None,responsible or None,notes,rel,date.today().isoformat(),linked_article_id))
-                        if initial:
-                            exec_sql("""INSERT INTO stock_mouvements(article_stock_id,type_mouvement,quantite,prix_unitaire,
-                                emplacement_destination,date_mouvement,reference_piece,commentaire)
-                                VALUES(?,?,?,?,?,?,?,?)""",(item_id,"Stock initial",initial,price,location,date.today().isoformat(),"INITIAL","Création article"))
-                        st.success(f"{label.capitalize()} ajouté.")
-                        st.rerun()
-        with edit_panel:
-            if not filtered.empty:
-                st.subheader("Modifier / supprimer")
-                choices={int(r.id):f"#{r.id} | {r.designation}" for r in filtered.itertuples()}
-                item_id=nav.choose(f"Choisir un {label}",choices,f"{key_prefix}_edit_select",formatter=choices.get)
-                row=filtered[filtered.id==item_id].iloc[0]
-                st.button("Enregistrer un mouvement pour cette fiche",key=f"stock_goto_move_{item_id}",on_click=nav.open_movement,args=(item_id,))
-                photos_stock.panneau_fiche(db,FILESTORE,row,lambda: attachment_download_and_preview(row.photo_chemin,Path(row.photo_chemin).name,f"stock_detail_{item_id}"))
+                item_id=int(row.id)
+                st.subheader("Modifier la fiche")
+                if abs(float(row.stock_actuel))>1e-9: st.caption("Pour changer la quantité ou l’emplacement, passez par « Mouvements ».")
                 with st.form(f"{key_prefix}_edit_{item_id}"):
                     ed_desc=st.text_input("Désignation",value=norm(row.designation))
                     c1,c2=st.columns(2)
@@ -2305,7 +2299,10 @@ elif page == "Stock":
                     ed_loc=location_widget("Emplacement",f"location_edit_{item_id}",norm(row.emplacement),c1)
                     ed_min=c2.number_input("Stock minimal",min_value=0.0,value=float(row.stock_minimal or 0))
                     ed_price=c1.number_input("Prix unitaire HT",min_value=0.0,value=float(row.prix_unitaire or 0))
-                    ed_article_id = row.article_id if "article_id" in row.index else None
+                    units=list(dict.fromkeys([norm(row.unite) or "U"]+UNITES))
+                    ed_unit=c2.selectbox("Unité",units,key=f"unit_edit_{item_id}")
+                    ed_supplier=c1.text_input("Fournisseur",value=norm(row.fournisseur))
+                    ed_article_id = None if pd.isna(row.article_id) else int(row.article_id)
                     if stock_type=="MATERIAU":
                         catalog=article_catalog(None,False)
                         edit_labels=["— Aucun lien —"]+[f"#{r.id} | {r.article}" for r in catalog.itertuples()]
@@ -2319,44 +2316,60 @@ elif page == "Stock":
                     if stock_type=="OUTILLAGE":
                         ed_state=c2.selectbox("État",["Neuf","Très bon","Bon","À contrôler","À réparer","Hors service"],
                             index=["Neuf","Très bon","Bon","À contrôler","À réparer","Hors service"].index(ed_state) if ed_state in ["Neuf","Très bon","Bon","À contrôler","À réparer","Hors service"] else 2)
-                    submitted=st.form_submit_button("Enregistrer")
+                    ed_brand=c1.text_input("Marque",value=norm(row.marque))
+                    ed_model=c2.text_input("Modèle",value=norm(row.modele))
+                    ed_serial,ed_resp=norm(row.numero_serie),norm(row.responsable)
+                    ed_dates=[row.date_achat,row.fin_garantie]
+                    if stock_type=="OUTILLAGE":
+                        ed_serial=c1.text_input("N° de série",value=ed_serial)
+                        ed_resp=c2.text_input("Responsable / détenteur",value=ed_resp)
+                        for n,(col,title) in enumerate(((c1,"Date d’achat"),(c2,"Fin de garantie"))):
+                            old=pd.to_datetime(norm(ed_dates[n]) or None,errors="coerce")
+                            new=col.date_input(title,value=None if pd.isna(old) else old.date(),format="DD/MM/YYYY",min_value=date(1950,1,1),max_value=date(2100,12,31))
+                            # Une date ancienne illisible n'est pas effacée si le champ reste vide.
+                            if new: ed_dates[n]=new.isoformat()
+                            elif not pd.isna(old): ed_dates[n]=None
+                    ed_notes=st.text_area("Notes",value=norm(row.notes),height=160)
+                    submitted=st.form_submit_button("Enregistrer",type="primary")
                     if submitted:
-                        if ed_loc!=norm(row.emplacement) and abs(float(row.stock_actuel))>1e-9:
+                        if not ed_desc.strip():
+                            st.error("La désignation est obligatoire.")
+                        elif ed_loc!=norm(row.emplacement) and abs(float(row.stock_actuel))>1e-9:
                             st.error("Utilisez Mouvements > Transfert pour déplacer un stock non nul.")
                         elif ed_article_id is not None and not qdf("SELECT id FROM stock_articles WHERE type_stock='MATERIAU' AND article_id IN (SELECT id FROM v15_produits_lies WHERE produit_id=(SELECT produit_id FROM v15_produits_lies WHERE id=?)) AND lower(trim(coalesce(emplacement,'')))=lower(trim(?)) AND id<>?",(ed_article_id,ed_loc,item_id)).empty:
                             st.error("Une fiche existe déjà pour cet article et cet emplacement.")
                         else:
                             exec_sql("""UPDATE stock_articles SET designation=?,categorie=?,reference=?,emplacement=?,stock_minimal=?,
-                            prix_unitaire=?,etat_outillage=?,article_id=? WHERE id=?""",(ed_desc,ed_cat,ed_ref,ed_loc,ed_min,ed_price,ed_state or None,ed_article_id,item_id))
-                            st.success("Modification enregistrée."); st.rerun()
-                confirm=st.checkbox("Confirmer la suppression",key=f"{key_prefix}_delete_confirm_{item_id}")
-                if st.button("Supprimer",disabled=not confirm,key=f"{key_prefix}_delete_{item_id}"):
-                    delete_stored_file(row.photo_chemin)
-                    exec_sql("DELETE FROM stock_articles WHERE id=?",(item_id,)); st.rerun()
+                            prix_unitaire=?,etat_outillage=?,article_id=?,unite=?,fournisseur=?,marque=?,modele=?,numero_serie=?,responsable=?,
+                            date_achat=?,fin_garantie=?,notes=? WHERE id=?""",(ed_desc.strip(),ed_cat,ed_ref,ed_loc,ed_min,ed_price,ed_state or None,ed_article_id,
+                                ed_unit,ed_supplier,ed_brand,ed_model,ed_serial,ed_resp or None,*[norm(d) or None for d in ed_dates],ed_notes,item_id))
+                            conso.fin(key_prefix,"Modification enregistrée.","fiche")
+                st.button("Annuler",key=f"{key_prefix}_annuler",on_click=conso.aller,args=(key_prefix,"fiche"))
+        return view=="liste"
 
     if stock_section=="Matériaux":
-        with st.container(border=True):
-            st.subheader("Créer depuis le catalogue / entrée ou sortie rapide")
-            catalog=filter_categories(article_catalog(None,True),"stock_quick_category")
-            if not catalog.empty:
-                labels={int(r.id):f"#{r.id} — {r.article}" for r in catalog.itertuples()}
-                with st.expander("Choisir un article dans le tableau"):
-                    nav.product_table(catalog,"stock_quick_products","stock_quick_article")
-                aid=filters.select_value("Article du catalogue",labels,"stock_quick_article",formatter=labels.get)
-                stock_article_panel(aid,f"stock_module_{aid}")
-            else: st.info("Aucun article dans cette catégorie.")
-        linked=materials.dropna(subset=['article_id']).copy()
-        if not linked.empty: linked['article_id']=linked.article_id.map(qdf('SELECT id,produit_id FROM v15_produits_lies').set_index('id').produit_id).fillna(linked.article_id)
-        if not linked.empty:
-            with st.expander("Vue consolidée par article"):
-                totals=linked.groupby(['article_id','unite'],as_index=False,dropna=False).agg(quantite=('stock_actuel','sum'),valeur=('valeur_stock','sum'),emplacements=('emplacement','nunique'))
-                totals['article']=totals.article_id.map(article_catalog(None,False).set_index('id').article)
-                st.dataframe(totals[['article','unite','quantite','valeur','emplacements']],hide_index=True,use_container_width=True)
-        photos_stock.panneau_lot(db,FILESTORE,all_items,"materials")
-        stock_management_tab("MATERIAU", materials, "materials")
+        if stock_management_tab("MATERIAU",get_stock_items("MATERIAU",False),"materials",[]):
+            photos_stock.panneau_lot(db,FILESTORE,all_items,"materials")
+            with st.container(border=True):
+                st.subheader("Créer depuis le catalogue / entrée ou sortie rapide")
+                catalog=filter_categories(article_catalog(None,True),"stock_quick_category")
+                if not catalog.empty:
+                    labels={int(r.id):f"#{r.id} — {r.article}" for r in catalog.itertuples()}
+                    with st.expander("Choisir un article dans le tableau"):
+                        nav.product_table(catalog,"stock_quick_products","stock_quick_article")
+                    aid=filters.select_value("Article du catalogue",labels,"stock_quick_article",formatter=labels.get)
+                    stock_article_panel(aid,f"stock_module_{aid}")
+                else: st.info("Aucun article dans cette catégorie.")
+            linked=materials.dropna(subset=['article_id']).copy()
+            if not linked.empty: linked['article_id']=linked.article_id.map(qdf('SELECT id,produit_id FROM v15_produits_lies').set_index('id').produit_id).fillna(linked.article_id)
+            if not linked.empty:
+                with st.expander("Vue consolidée par article"):
+                    totals=linked.groupby(['article_id','unite'],as_index=False,dropna=False).agg(quantite=('stock_actuel','sum'),valeur=('valeur_stock','sum'),emplacements=('emplacement','nunique'))
+                    totals['article']=totals.article_id.map(article_catalog(None,False).set_index('id').article)
+                    st.dataframe(totals[['article','unite','quantite','valeur','emplacements']],hide_index=True,use_container_width=True)
     if stock_section=="Outillage":
-        photos_stock.panneau_lot(db,FILESTORE,all_items,"tools")
-        stock_management_tab("OUTILLAGE", tools, "tools")
+        if stock_management_tab("OUTILLAGE",get_stock_items("OUTILLAGE",False),"tools",conso.outils_sortis(qdf)):
+            photos_stock.panneau_lot(db,FILESTORE,all_items,"tools")
 
     if stock_section=="Mouvements":
         if all_items.empty:
@@ -2434,7 +2447,7 @@ elif page == "Stock":
                 for r in items.itertuples():
                     exec_sql("INSERT OR IGNORE INTO stock_inventaire_lignes(inventaire_id,article_stock_id,quantite_theorique,quantite_comptee,etat_constate) VALUES(?,?,?,?,?)",
                         (inv_id,int(r.id),float(r.stock_actuel),float(r.stock_actuel),norm(r.etat_outillage)))
-                st.success("Inventaire créé."); st.rerun()
+                st.session_state["stock_notice"]="Inventaire créé."; st.rerun()
         if not invs.empty:
             nav.selectable(invs,key="inventories",target="inventory_pick")
             labels={int(r.id):f"#{r.id} | {r.type_stock} | {r.date_inventaire} | {r.emplacement or 'Tous'} | {r.statut}" for r in invs.itertuples()}
@@ -2453,7 +2466,7 @@ elif page == "Stock":
                     for r in edited.itertuples():
                         exec_sql("UPDATE stock_inventaire_lignes SET quantite_comptee=?,etat_constate=?,observation=? WHERE id=?",
                             (float(r.quantite_comptee or 0),norm(r.etat_constate),norm(r.observation),int(r.id)))
-                    st.success("Comptage enregistré."); st.rerun()
+                    st.session_state["stock_notice"]="Comptage enregistré."; st.rerun()
                 differences=edited[abs(edited.quantite_comptee-edited.quantite_theorique)>0.000001]
                 st.metric("Écarts constatés",len(differences))
                 if not differences.empty: st.dataframe(differences[["designation","quantite_theorique","quantite_comptee","unite"]],hide_index=True,use_container_width=True)
@@ -2466,7 +2479,7 @@ elif page == "Stock":
                         if inv.type_stock=="OUTILLAGE" and norm(r.etat_constate):
                             exec_sql("UPDATE stock_articles SET etat_outillage=? WHERE id=?",(norm(r.etat_constate),int(r.article_stock_id)))
                     exec_sql("UPDATE stock_inventaires SET statut='Clôturé',date_cloture=? WHERE id=?",(date.today().isoformat(),inv_id))
-                    st.success("Inventaire clôturé et stock ajusté."); st.rerun()
+                    st.session_state["stock_notice"]="Inventaire clôturé et stock ajusté."; st.rerun()
 
     if stock_section=="Import / paramètres":
         st.write("Le fichier **Stock-bdd.csv** fourni est importé automatiquement lors du premier démarrage d’une base vide.")
@@ -2476,7 +2489,7 @@ elif page == "Stock":
             con=db()
             try: n=import_stock_csv(con,temp)
             finally: con.close()
-            st.success(f"Import terminé : {n} référence(s) ajoutée(s)."); st.rerun()
+            st.session_state["stock_notice"]=f"Import terminé : {n} référence(s) ajoutée(s)."; st.rerun()
         locations=qdf("SELECT DISTINCT emplacement FROM stock_articles WHERE COALESCE(emplacement,'')<>'' ORDER BY emplacement")
         categories=qdf("SELECT type_stock,categorie,COUNT(*) nombre FROM stock_articles GROUP BY type_stock,categorie ORDER BY type_stock,categorie")
         st.subheader("Emplacements")

@@ -57,6 +57,8 @@ CSS = '''<style>
 .beram-hero {background:#13233F; color:#FFFFFF; padding:20px 26px; border-radius:10px; margin-bottom:12px;}
 .beram-hero h2 {color:#FFFFFF; margin:0; padding:0; font-size:26px;}
 .beram-hero p {color:#C6D1E4; margin:6px 0 0;}
+/* Le bandeau de Streamlit ne doit pas cacher le haut de la vue du stock. */
+[class*="_zone_"]{scroll-margin-top:4.5rem}
 </style>'''
 
 # Menu : (groupe, [(libellé, icône, [écrans])]). Le premier écran s'ouvre au clic ;

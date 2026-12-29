@@ -19,12 +19,14 @@ def row_id(ids, rows):
     return ids[pos]
 
 
-def selectable(frame, *, key, ids=None, target=None, extra=None, on_pick=None, hint=True, **kwargs):
+def selectable(frame, *, key, ids=None, target=None, extra=None, on_pick=None, hint=True, whole_row=False, **kwargs):
     """Tableau à sélection unique, avec callback exécuté AVANT les widgets.
 
     Un changement de filtre, de projet ou d'ordre crée une autre identité de
     widget. Un ancien indice ne peut donc pas ouvrir une autre fiche.
     L'état du formulaire est indépendant de l'état de sélection du tableau.
+    whole_row : toucher une cellule suffit, sans viser la case à cocher.
+    « single-column » neutralise les en-têtes : sans lui, trier ouvrirait une fiche.
     """
     ids = tuple(frame["id"].tolist() if ids is None else ids)
     if len(ids) != len(frame) or len(set(ids)) != len(ids):
@@ -39,7 +41,9 @@ def selectable(frame, *, key, ids=None, target=None, extra=None, on_pick=None, h
 
     def selected():
         state = st.session_state.get(widget_key, {})
-        value = row_id(ids, state.get("selection", {}).get("rows", []))
+        selection = state.get("selection", {})
+        rows = selection.get("rows", []) or [cell[0] for cell in selection.get("cells", [])]
+        value = row_id(ids, rows)
         if value is None:
             return
         if target is not None:
@@ -51,7 +55,7 @@ def selectable(frame, *, key, ids=None, target=None, extra=None, on_pick=None, h
 
     if hint:
         st.caption("Sélectionnez une ligne pour ouvrir la fiche correspondante.")
-    st.dataframe(frame, key=widget_key, on_select=selected, selection_mode="single-row", **options)
+    st.dataframe(frame, key=widget_key, on_select=selected, selection_mode=["single-row", "single-cell", "single-column"] if whole_row else "single-row", **options)
 
 
 def set_selection(value, *keys):
@@ -115,7 +119,9 @@ def open_stock_item(item_id, stock_type):
     section,prefix=("Matériaux","materials") if stock_type=="MATERIAU" else ("Outillage","tools")
     st.session_state["beram_page"]="Stock"
     st.session_state["stock_section"]=section
-    st.session_state[f"{prefix}_search"]=""
+    for name,value in {"search":"","f_emplacement":None,"f_categorie":None,"f_etat":None,"f_inactives":False,"vue":"fiche"}.items():
+        st.session_state[f"{prefix}_{name}"]=value
+    st.session_state["beram_scroll"]=f".st-key-{prefix}_zone_fiche"
     set_selection(item_id,f"{prefix}_edit_select","movement_item14")
 
 
