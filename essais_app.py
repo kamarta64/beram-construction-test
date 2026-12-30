@@ -4,6 +4,7 @@ Refuse de démarrer si les Secrets désignent un autre projet que BERAM-ESSAIS,
 et demande un code d'accès, car l'adresse Streamlit est publique.
 """
 import hmac
+import importlib
 import os
 import runpy
 import sys
@@ -24,6 +25,25 @@ def lire(nom):
 
 @st.cache_resource(show_spinner=False)
 def essais_de_code(): return []
+
+
+@st.cache_resource(show_spinner=False)
+def version_chargee(): return {}
+
+
+def recharger_modules():
+    """Après une mise à jour, Streamlit peut garder d'anciens modules en mémoire et les mélanger aux nouveaux.
+
+    Si un fichier de beram_v16 a changé, tous ses modules sont oubliés, puis relus depuis le disque.
+    """
+    version = tuple(sorted((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in ROOT.glob('*.py')))
+    etat = version_chargee()
+    if etat.get('version') == version: return
+    for nom, module in list(sys.modules.items()):
+        fichier = getattr(module, '__file__', None)
+        if nom != '__main__' and fichier and Path(fichier).resolve().parent == ROOT: del sys.modules[nom]
+    importlib.invalidate_caches()
+    etat['version'] = version
 
 
 def arreter(message):
@@ -65,4 +85,5 @@ os.environ['BERAM_ENVIRONNEMENT'] = 'essais'
 os.environ['BERAM_PRODUCTION'] = '1'  # mêmes contrôles de connexion que la production
 sys.path.insert(0, str(ROOT))
 st.warning('**BASE D’ESSAIS** : rien de ce que vous saisissez ici n’arrive dans BERAM64.')
+recharger_modules()
 runpy.run_path(str(ROOT / 'app.py'), run_name='__main__')
