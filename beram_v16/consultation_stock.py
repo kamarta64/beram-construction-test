@@ -162,7 +162,9 @@ def liste(data, prefixe, libelle, store, sortis):
     masquees = {'id': None}
     if not chez: masquees['Chez / pour'] = None
     if not tableau.Photo.notna().any(): masquees['Photo'] = None
-    nav.selectable(tableau, key=f'stock_{prefixe}', target=f'{prefixe}_edit_select', hint=False, whole_row=True, row_height=44, height=min(len(tableau), 12) * 44 + 38,
+    # Lignes plus hautes dès qu'un nom est long : il passe à la ligne au lieu d'être coupé.
+    hauteur = 66 if tableau['Désignation'].str.len().max() > 30 else 44
+    nav.selectable(tableau, key=f'stock_{prefixe}', target=f'{prefixe}_edit_select', hint=False, whole_row=True, row_height=hauteur, height=min(len(tableau), 12 if hauteur == 44 else 9) * hauteur + 38,
                    on_pick=lambda item: (nav.set_selection(item, 'movement_item14'), aller(prefixe, 'fiche')),
                    column_config={'Photo': st.column_config.ImageColumn('Photo', width='small'), 'Désignation': st.column_config.TextColumn('Désignation', width=230), **masquees})
 

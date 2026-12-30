@@ -1,6 +1,7 @@
 import referentiels_v14 as refs
 import transfert_groupe
 import consultation_stock as conso
+import libelles_articles as noms
 import photos_stock
 import rapports
 import sauvegarde
@@ -985,7 +986,7 @@ def stock_article_panel(aid, key):
     totals = stock.groupby("unite", dropna=False).stock_actuel.sum()
     st.caption("Stock total : " + (" · ".join(f"{qty:g} {norm(unit)}" for unit, qty in totals.items()) if not totals.empty else f"0 {norm(a.unite)}"))
     if not stock.empty:
-        nav.selectable(stock[["article_id","emplacement","stock_actuel","unite","stock_minimal","prix_unitaire"]],key=f"related_stock_{key}",ids=stock.id.tolist(),on_pick=lambda item: nav.open_stock_item(item,"MATERIAU"))
+        nav.selectable(stock[["designation","emplacement","stock_actuel","unite","stock_minimal"]].set_axis(["Fiche","Emplacement","Stock","Unité","Minimum"],axis=1),whole_row=True,key=f"related_stock_{key}",ids=stock.id.tolist(),on_pick=lambda item: nav.open_stock_item(item,"MATERIAU"))
     with st.expander('Ajouter au stock / mouvement rapide'):
         offer=get_best_offer(aid)
         default_price=float(offer.prix_unitaire or 0) if offer is not None else 0.0
@@ -1013,7 +1014,7 @@ def stock_article_panel(aid, key):
                             photo=con.execute('SELECT chemin FROM article_photos WHERE article_id=? ORDER BY principal DESC,id LIMIT 1',(aid,)).fetchone()
                             if photo and FILESTORE.exists(photo[0]):
                                 copied=FILESTORE.copy(photo[0],STOCK_DIR.relative_to(BASE_DIR).as_posix())
-                            item=con.execute("INSERT INTO stock_articles(type_stock,categorie,emplacement,reference,designation,unite,stock_minimal,prix_unitaire,fournisseur,photo_chemin,actif,date_creation,article_id) VALUES('MATERIAU',?,?,?,?,?,?,?,?,?,1,?,?)",(category,loc.strip(),norm(a.reference_interne),norm(a.article),norm(a.unite),minimum,price,norm(offer.fournisseur) if offer is not None else '',copied if copied else None,date.today().isoformat(),aid)).lastrowid
+                            item=con.execute("INSERT INTO stock_articles(type_stock,categorie,emplacement,reference,designation,unite,stock_minimal,prix_unitaire,fournisseur,photo_chemin,actif,date_creation,article_id) VALUES('MATERIAU',?,?,?,?,?,?,?,?,?,1,?,?)",(category,loc.strip(),norm(a.reference_interne),noms.nom_reel(a.reference,a.article),norm(a.unite),minimum,price,norm(offer.fournisseur) if offer is not None else '',copied if copied else None,date.today().isoformat(),aid)).lastrowid
                         current=con.execute(f'SELECT {stock_balance_expr("sa")} FROM stock_articles sa WHERE id=?',(item,)).fetchone()[0]
                         if action=='Sortie' and (qty<=0 or qty>current): raise ValueError('Quantité de sortie invalide ou stock insuffisant.')
                         if matches and qty<=0: raise ValueError('Quantité positive requise pour un mouvement.')
@@ -2248,7 +2249,7 @@ elif page == "Stock":
                     linked_article_id=None
                     if stock_type == "MATERIAU":
                         catalog=article_catalog(None,True)
-                        art_labels=["— Aucun lien —"]+[f"#{r.id} | {r.article}" for r in catalog.itertuples()]
+                        art_labels=["— Aucun lien —"]+[f"#{i} | {n}" for i,n in noms.libelles(catalog).items()]
                         art_choice=st.selectbox("Référence article associée (facultatif)",art_labels,key=f"{key_prefix}_linked_article")
                         if art_choice!="— Aucun lien —": linked_article_id=int(art_choice.split("#",1)[1].split(" ",1)[0])
                     brand=model=serial=condition=responsible=""
@@ -2305,7 +2306,7 @@ elif page == "Stock":
                     ed_article_id = None if pd.isna(row.article_id) else int(row.article_id)
                     if stock_type=="MATERIAU":
                         catalog=article_catalog(None,False)
-                        edit_labels=["— Aucun lien —"]+[f"#{r.id} | {r.article}" for r in catalog.itertuples()]
+                        edit_labels=["— Aucun lien —"]+[f"#{i} | {n}" for i,n in noms.libelles(catalog).items()]
                         current_label="— Aucun lien —"
                         if pd.notna(ed_article_id):
                             match=[x for x in edit_labels if x.startswith(f"#{int(ed_article_id)} ")]
@@ -2352,20 +2353,21 @@ elif page == "Stock":
             photos_stock.panneau_lot(db,FILESTORE,all_items,"materials")
             with st.container(border=True):
                 st.subheader("Créer depuis le catalogue / entrée ou sortie rapide")
-                catalog=filter_categories(article_catalog(None,True),"stock_quick_category")
+                catalog=filters.look_up_products(qdf,article_catalog(None,True),"stock_quick_category",collapse=False)
                 if not catalog.empty:
-                    labels={int(r.id):f"#{r.id} — {r.article}" for r in catalog.itertuples()}
-                    with st.expander("Choisir un article dans le tableau"):
-                        nav.product_table(catalog,"stock_quick_products","stock_quick_article")
-                    aid=filters.select_value("Article du catalogue",labels,"stock_quick_article",formatter=labels.get)
-                    stock_article_panel(aid,f"stock_module_{aid}")
-                else: st.info("Aucun article dans cette catégorie.")
+                    product=noms.choisir(catalog,"stock_quick_article")
+                    if product is None: st.caption("Choisissez un produit pour voir sa fiche et enregistrer une entrée ou une sortie.")
+                    else:
+                        with st.container(border=True):
+                            noms.fiche(product,catalogue_price(product))
+                            stock_article_panel(int(product.id),f"stock_module_{product.id}")
+                else: st.info("Aucun article ne correspond à cette recherche.")
             linked=materials.dropna(subset=['article_id']).copy()
             if not linked.empty: linked['article_id']=linked.article_id.map(qdf('SELECT id,produit_id FROM v15_produits_lies').set_index('id').produit_id).fillna(linked.article_id)
             if not linked.empty:
                 with st.expander("Vue consolidée par article"):
                     totals=linked.groupby(['article_id','unite'],as_index=False,dropna=False).agg(quantite=('stock_actuel','sum'),valeur=('valeur_stock','sum'),emplacements=('emplacement','nunique'))
-                    totals['article']=totals.article_id.map(article_catalog(None,False).set_index('id').article)
+                    totals['article']=totals.article_id.map(noms.libelles(article_catalog(None,False)))
                     st.dataframe(totals[['article','unite','quantite','valeur','emplacements']],hide_index=True,use_container_width=True)
     if stock_section=="Outillage":
         if stock_management_tab("OUTILLAGE",get_stock_items("OUTILLAGE",False),"tools",conso.outils_sortis(qdf)):
